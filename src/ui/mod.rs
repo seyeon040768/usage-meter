@@ -1,31 +1,77 @@
 //! Widget rendering. CONTRACT (orchestrator): the public API of `UsageWidget` and
 //! `widget_size` is fixed; the `ui` agent implements the internals (may add files under src/ui/).
+//!
+//! Debug builds started with `USAGE_METER_DEMO=1` show sample data (see `demo.rs`).
 
-use crate::config::Config;
-use crate::model::{ServiceId, UsageSnapshot};
-use gpui::{Context, IntoElement, Pixels, Render, Size, Window, div, prelude::*, px, size};
+#[cfg(debug_assertions)]
+mod demo;
+mod format;
+mod tooltip;
+
+use crate::config::{Config, parse_hex_color};
+use crate::model::{FetchStatus, ServiceId, UsageSnapshot, UsageWindow, now_unix};
+use gpui::{
+    Context, Div, FontFeatures, IntoElement, MouseMoveEvent, Pixels, Render, Rgba, Size, Window,
+    WindowHandle, div, prelude::*, px, rgb, rgba, size, svg,
+};
+use std::sync::Arc;
+use std::time::Duration;
+use tooltip::{Anchor, TooltipView};
+
+// Logical px at scale 1.0.
+const BLOCK_WIDTH: f32 = 84.0;
+const BLOCK_GAP: f32 = 6.0;
+const HEIGHT: f32 = 44.0;
+const ROW_HEIGHT: f32 = 12.0;
+const ICON_SIZE: f32 = 15.0;
+const TOOLTIP_DELAY: Duration = Duration::from_millis(400);
+const STALE_OPACITY: f32 = 0.6;
+/// Used when a configured color does not parse.
+const FALLBACK_COLOR: u32 = 0x8A8A8A;
 
 pub struct UsageWidget {
     config: Config,
     snapshots: Vec<UsageSnapshot>,
     dark: bool,
+    /// Index into `config.services` of the block under the pointer.
+    hovered: Option<usize>,
+    /// Bumped whenever the hover target changes, to drop outdated tooltip requests.
+    hover_generation: u64,
+    tooltip: Option<WindowHandle<TooltipView>>,
+    #[cfg(debug_assertions)]
+    demo: bool,
 }
 
 impl UsageWidget {
     pub fn new(config: &Config, dark: bool) -> Self {
-        Self {
+        let widget = Self {
             config: config.clone(),
             snapshots: ServiceId::ALL.iter().map(|s| UsageSnapshot::pending(*s)).collect(),
             dark,
+            hovered: None,
+            hover_generation: 0,
+            tooltip: None,
+            #[cfg(debug_assertions)]
+            demo: false,
+        };
+        #[cfg(debug_assertions)]
+        if let Some(snapshots) = demo::snapshots() {
+            return Self { snapshots, demo: true, ..widget };
         }
+        widget
     }
 
     pub fn set_config(&mut self, config: &Config, cx: &mut Context<Self>) {
+        self.set_hovered(None, None, cx);
         self.config = config.clone();
         cx.notify();
     }
 
     pub fn set_snapshot(&mut self, snapshot: UsageSnapshot, cx: &mut Context<Self>) {
+        #[cfg(debug_assertions)]
+        if self.demo {
+            return;
+        }
         if let Some(s) = self.snapshots.iter_mut().find(|s| s.service == snapshot.service) {
             *s = snapshot;
         }
@@ -34,21 +80,246 @@ impl UsageWidget {
 
     /// `true` when the taskbar is dark (light text), `false` for a light taskbar.
     pub fn set_dark(&mut self, dark: bool, cx: &mut Context<Self>) {
+        self.set_hovered(None, None, cx);
         self.dark = dark;
         cx.notify();
     }
+
+    fn snapshot(&self, service: ServiceId) -> Option<&UsageSnapshot> {
+        self.snapshots.iter().find(|s| s.service == service)
+    }
+
+    /// Closes the current tooltip and, if a block is hovered, opens its tooltip after a delay.
+    fn set_hovered(&mut self, index: Option<usize>, anchor: Option<Anchor>, cx: &mut Context<Self>) {
+        if self.hovered == index {
+            return;
+        }
+        self.hovered = index;
+        self.hover_generation += 1;
+        let was_open = self.tooltip.is_some();
+        if let Some(tooltip) = self.tooltip.take() {
+            // Fails only if the window is already gone.
+            let _ = tooltip.update(cx, |_, window, _| window.remove_window());
+        }
+        let (Some(index), Some(anchor)) = (index, anchor) else {
+            return;
+        };
+        let generation = self.hover_generation;
+        // Moving between blocks while a tooltip is up switches it without waiting again.
+        let delay = if was_open { Duration::ZERO } else { TOOLTIP_DELAY };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let Ok(Some(opening)) = this.update(cx, |this, cx| {
+                if this.hover_generation != generation {
+                    return None;
+                }
+                let snapshot = this.snapshot(*this.config.services.get(index)?)?;
+                let lines =
+                    format::tooltip_lines(snapshot, now_unix(), &jiff::tz::TimeZone::system());
+                let scale = this.config.appearance.scale;
+                Some(tooltip::open(anchor, lines, this.dark, scale, cx))
+            }) else {
+                return;
+            };
+            match opening.await {
+                Ok(handle) => {
+                    let current = this.update(cx, |this, _| {
+                        let current = this.hover_generation == generation;
+                        if current {
+                            this.tooltip = Some(handle);
+                        }
+                        current
+                    });
+                    if !matches!(current, Ok(true)) {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }
+                }
+                Err(e) => tracing::warn!("cannot open tooltip: {e:#}"),
+            }
+        })
+        .detach();
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let s = self.config.appearance.scale;
+        let index = block_at(f32::from(event.position.x) / s, self.config.services.len());
+        let anchor = index.map(|i| Anchor {
+            widget: window.bounds(),
+            center_x: px((i as f32 * (BLOCK_WIDTH + BLOCK_GAP) + BLOCK_WIDTH / 2.) * s),
+            display: window.display(cx).map(|d| (d.id(), d.bounds())),
+        });
+        self.set_hovered(index, anchor, cx);
+    }
+
+    fn block(&self, service: ServiceId) -> Div {
+        let appearance = &self.config.appearance;
+        let s = appearance.scale;
+        let pending;
+        let snapshot = match self.snapshot(service) {
+            Some(snapshot) => snapshot,
+            None => {
+                pending = UsageSnapshot::pending(service);
+                &pending
+            }
+        };
+        let color = color_or_fallback(appearance.color_for(service));
+        let has_data = snapshot.five_hour.is_some() || snapshot.week.is_some();
+        let dimmed = has_data && snapshot.status != FetchStatus::Ok;
+        let icon_color = if has_data { color } else { self.text_color(0.4) };
+
+        div()
+            .w(px(BLOCK_WIDTH * s))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_between()
+            .py(px(s))
+            .when(dimmed, |d| d.opacity(STALE_OPACITY))
+            .child(self.row("5h", snapshot.five_hour.as_ref(), color))
+            .child(svg().data(icon(service)).size(px(ICON_SIZE * s)).text_color(icon_color))
+            .child(self.row("1w", snapshot.week.as_ref(), color))
+    }
+
+    /// Label, bar and remaining percentage of one window.
+    fn row(&self, label: &'static str, window: Option<&UsageWindow>, color: Rgba) -> Div {
+        let appearance = &self.config.appearance;
+        let s = appearance.scale;
+        let low = window.is_some_and(|w| w.is_low(self.config.warn_threshold));
+        let warn = color_or_fallback(&appearance.warn_color);
+        let fill = if low { warn } else { color };
+        let text = match window {
+            Some(_) if low => warn,
+            Some(_) => self.text_color(0.9),
+            None => self.text_color(0.4),
+        };
+        let track = if self.dark { rgba(0xffffff38) } else { rgba(0x0000002e) };
+        let ratio = window.map_or(0., |w| (w.remaining_pct / 100.).clamp(0., 1.));
+
+        div()
+            .w_full()
+            .h(px(ROW_HEIGHT * s))
+            .flex()
+            .items_center()
+            .gap(px(3. * s))
+            .text_size(px(10. * s))
+            .line_height(px(ROW_HEIGHT * s))
+            .when(appearance.show_window_labels, |d| {
+                d.child(
+                    div()
+                        .w(px(12. * s))
+                        .flex_none()
+                        .text_size(px(9. * s))
+                        .text_color(self.text_color(0.6))
+                        .child(label),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .h(px(4. * s))
+                    .rounded_full()
+                    .bg(track)
+                    // A sliver stays visible as long as anything is left.
+                    .when(ratio > 0., |d| {
+                        d.child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(ratio))
+                                .min_w(px(4. * s))
+                                .rounded_full()
+                                .bg(fill),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .w(px(27. * s))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .whitespace_nowrap()
+                    .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
+                    .text_color(text)
+                    .child(format::percent(window)),
+            )
+    }
+
+    fn text_color(&self, alpha: f32) -> Rgba {
+        let base = if self.dark { rgb(0xffffff) } else { rgb(0x1b1b1b) };
+        Rgba { a: alpha, ..base }
+    }
+}
+
+/// Monogram glyphs, tinted with the service color.
+fn icon(service: ServiceId) -> &'static [u8] {
+    match service {
+        ServiceId::Claude => include_bytes!("../../assets/icons/claude.svg"),
+        ServiceId::Codex => include_bytes!("../../assets/icons/codex.svg"),
+        ServiceId::Agy => include_bytes!("../../assets/icons/agy.svg"),
+    }
+}
+
+fn color_or_fallback(hex: &str) -> Rgba {
+    rgb(parse_hex_color(hex).unwrap_or(FALLBACK_COLOR))
+}
+
+/// Index of the block at horizontal position `x` (logical px at scale 1.0), if not in a gap.
+fn block_at(x: f32, blocks: usize) -> Option<usize> {
+    if x < 0. {
+        return None;
+    }
+    let pitch = BLOCK_WIDTH + BLOCK_GAP;
+    let index = (x / pitch) as usize;
+    (index < blocks && x - index as f32 * pitch < BLOCK_WIDTH).then_some(index)
 }
 
 /// Logical size of the whole widget for the given config (before Windows DPI scaling).
 pub fn widget_size(config: &Config) -> Size<Pixels> {
     let n = config.services.len().max(1) as f32;
     let s = config.appearance.scale;
-    size(px((84.0 * n + 6.0 * (n - 1.0)) * s), px(44.0 * s))
+    size(px((BLOCK_WIDTH * n + BLOCK_GAP * (n - 1.0)) * s), px(HEIGHT * s))
 }
 
 impl Render for UsageWidget {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        // STUB — replaced by the `ui` agent.
-        div().size_full().child(format!("{} services", self.snapshots.len()))
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Windows reports leaving the window only as a hover status change (which redraws),
+        // not as a mouse event.
+        if self.hovered.is_some() && !window.is_window_hovered() {
+            cx.defer_in(window, |this, _, cx| this.set_hovered(None, None, cx));
+        }
+        div()
+            .id("usage-widget")
+            .size_full()
+            .flex()
+            .gap(px(BLOCK_GAP * self.config.appearance.scale))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .children(self.config.services.iter().map(|service| self.block(*service)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hit_testing_blocks() {
+        assert_eq!(block_at(0., 3), Some(0));
+        assert_eq!(block_at(83.9, 3), Some(0));
+        assert_eq!(block_at(86., 3), None);
+        assert_eq!(block_at(90., 3), Some(1));
+        assert_eq!(block_at(263., 3), Some(2));
+        assert_eq!(block_at(90., 1), None);
+        assert_eq!(block_at(-1., 3), None);
+    }
+
+    #[test]
+    fn size_follows_services_and_scale() {
+        let mut config = Config::default();
+        assert_eq!(widget_size(&config), size(px(264.), px(44.)));
+        config.services.truncate(1);
+        config.appearance.scale = 1.5;
+        assert_eq!(widget_size(&config), size(px(126.), px(66.)));
     }
 }
