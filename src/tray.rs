@@ -5,6 +5,7 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
+    OpenSettings,
     Refresh,
     OpenConfig,
     ToggleAutostart(bool),
@@ -13,6 +14,7 @@ pub enum Action {
 
 pub struct Tray {
     _icon: TrayIcon,
+    settings: MenuItem,
     refresh: MenuItem,
     open_config: MenuItem,
     autostart: CheckMenuItem,
@@ -21,12 +23,15 @@ pub struct Tray {
 
 impl Tray {
     pub fn new(autostart_on: bool) -> anyhow::Result<Self> {
+        let settings = MenuItem::new("설정…", true, None);
         let refresh = MenuItem::new("지금 새로고침", true, None);
         let open_config = MenuItem::new("설정 파일 열기", true, None);
         let autostart = CheckMenuItem::new("Windows 시작 시 실행", true, autostart_on, None);
         let quit = MenuItem::new("종료", true, None);
         let menu = Menu::new();
         menu.append_items(&[
+            &settings,
+            &PredefinedMenuItem::separator(),
             &refresh,
             &open_config,
             &PredefinedMenuItem::separator(),
@@ -39,7 +44,7 @@ impl Tray {
             .with_icon(make_icon()?)
             .with_menu(Box::new(menu))
             .build()?;
-        Ok(Self { _icon: icon, refresh, open_config, autostart, quit })
+        Ok(Self { _icon: icon, settings, refresh, open_config, autostart, quit })
     }
 
     pub fn poll(&self) -> Vec<Action> {
@@ -47,7 +52,9 @@ impl Tray {
             .try_iter()
             .filter_map(|ev| {
                 let id = ev.id();
-                if id == self.refresh.id() {
+                if id == self.settings.id() {
+                    Some(Action::OpenSettings)
+                } else if id == self.refresh.id() {
                     Some(Action::Refresh)
                 } else if id == self.open_config.id() {
                     Some(Action::OpenConfig)

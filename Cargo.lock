@@ -5519,7 +5519,21 @@ dependencies = [
  "tracing-subscriber",
  "tray-icon",
  "ureq",
+ "usage-meter-core",
  "windows 0.101.0",
+]
+
+[[package]]
+name = "usage-meter-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs 7.0.0",
+ "jiff 1.1.1",
+ "notify",
+ "serde",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
 ]
 
 [[package]]

@@ -1,0 +1,14 @@
+[package]
+name = "usage-meter-core"
+version = "0.1.0"
+edition = "2024"
+description = "Config file and data model shared by usage-meter and its settings app"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+dirs = "7"
+notify = "9"
+tracing = "0.1"
+jiff = "1"

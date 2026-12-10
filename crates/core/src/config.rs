@@ -126,59 +126,120 @@ const MIN_REFRESH_SECS: u64 = 30;
 const DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// Default file written on first run. Must parse back to exactly `Config::default()` (unit-tested).
-const DEFAULT_CONFIG_TOML: &str = r##"# usage-meter 설정 파일
+/// Renders `config` as the commented config file (Korean comment above every key).
+/// `render(&Config::default())` is the file written on first start.
+pub fn render(config: &Config) -> String {
+    let q = |s: &str| toml::Value::String(s.to_string()).to_string();
+    let services = config
+        .services
+        .iter()
+        .map(|s| q(match s {
+            ServiceId::Claude => "claude",
+            ServiceId::Codex => "codex",
+            ServiceId::Agy => "agy",
+        }))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let services = format!("[{services}]");
+    let theme = match config.appearance.theme {
+        ThemeMode::Auto => "auto",
+        ThemeMode::Light => "light",
+        ThemeMode::Dark => "dark",
+    };
+    let a = &config.appearance;
+    format!(
+        r##"# usage-meter 설정 파일
 # 이 파일을 저장하면 실행 중인 위젯에 바로 반영됩니다.
 # 허용 범위를 벗어난 값은 가장 가까운 허용 값으로 보정됩니다.
 
 # 사용량을 다시 가져오는 간격(초). 최소 30. 기본 60.
-refresh_secs = 60
+refresh_secs = {refresh_secs}
 
 # 남은 사용량(%)이 이 값보다 작아지면 막대와 숫자를 경고 색으로 표시합니다. 0~100. 기본 10.
-warn_threshold = 10.0
+warn_threshold = {warn_threshold}
 
 # 표시할 서비스를 왼쪽에서 오른쪽 순서로 적습니다. 숨기려면 목록에서 뺍니다.
 # 사용 가능한 값: "claude", "codex", "agy". 같은 서비스가 여러 번 있으면 첫 번째만 사용합니다.
-services = ["claude", "codex", "agy"]
+services = {services}
 
 # Windows 시작 시 자동 실행 여부(true/false). 트레이 메뉴의 "Windows 시작 시 실행"과 같은 설정입니다.
-autostart = false
+autostart = {autostart}
 
 [appearance]
 # 테마. "auto"는 작업표시줄 색을 따르고, "light" 또는 "dark"는 고정합니다.
-theme = "auto"
+theme = {theme}
 
 # Claude 막대 색. "#RRGGBB" 형식입니다.
-claude_color = "#D97757"
+claude_color = {claude_color}
 
 # Codex 막대 색. "#RRGGBB" 형식입니다.
-codex_color = "#10A37F"
+codex_color = {codex_color}
 
 # agy 막대 색. "#RRGGBB" 형식입니다.
-agy_color = "#4285F4"
+agy_color = {agy_color}
 
 # 경고 색. warn_threshold보다 남은 양이 적을 때 쓰입니다. "#RRGGBB" 형식입니다.
-warn_color = "#E5484D"
+warn_color = {warn_color}
 
 # 위젯 크기 추가 배율. Windows 배율 위에 곱해집니다. 0.75~1.5. 기본 1.0.
-scale = 1.0
+scale = {scale}
 
 # 막대 옆에 "5h", "1w" 라벨을 표시할지 여부(true/false).
-show_window_labels = true
+show_window_labels = {show_window_labels}
 
 [placement]
 # 위젯 오른쪽 가장자리와 시스템 트레이 영역 사이 간격(논리 픽셀). 기본 8.
-offset_x = 8
+offset_x = {offset_x}
 
 # 전체 화면 앱이 앞에 있을 때 위젯을 숨길지 여부(true/false).
-hide_on_fullscreen = true
+hide_on_fullscreen = {hide_on_fullscreen}
 
 [agy]
 # 위쪽 "5h" 막대에 쓸 모델 이름. 비워 두면 서버가 정한 기본 에이전트 모델을 씁니다.
-model = ""
+model = {model}
 
 # 아래쪽 "1w" 막대에 쓸 모델 이름. 비워 두면 "pro" 계열 모델을 쓰고, "none"이면 '—'로 표시합니다.
-week_model = ""
-"##;
+week_model = {week_model}
+"##,
+        refresh_secs = config.refresh_secs,
+        warn_threshold = float(config.warn_threshold),
+        autostart = config.autostart,
+        theme = q(theme),
+        claude_color = q(&a.claude_color),
+        codex_color = q(&a.codex_color),
+        agy_color = q(&a.agy_color),
+        warn_color = q(&a.warn_color),
+        scale = float(a.scale),
+        show_window_labels = a.show_window_labels,
+        offset_x = config.placement.offset_x,
+        hide_on_fullscreen = config.placement.hide_on_fullscreen,
+        model = q(&config.agy.model),
+        week_model = q(&config.agy.week_model),
+    )
+}
+
+/// TOML float literal that always has a decimal point (`10.0`, `9.5`).
+fn float(v: f32) -> String {
+    let s = format!("{v}");
+    if s.contains(['.', 'e', 'E']) || !v.is_finite() { s } else { format!("{s}.0") }
+}
+
+/// Writes `config` (sanitized) to the config file atomically, in the commented format.
+/// The running widget picks it up through its file watcher.
+pub fn save(config: &Config) -> anyhow::Result<()> {
+    save_at(&path(), config)
+}
+
+fn save_at(file: &Path, config: &Config) -> anyhow::Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = file.with_extension("toml.tmp");
+    std::fs::write(&tmp, render(&config.clone().sanitized()))?;
+    std::fs::rename(&tmp, file)?;
+    Ok(())
+}
+
 
 impl Config {
     /// Clamps out-of-range values and repairs invalid ones so every consumer gets a usable config:
@@ -259,7 +320,7 @@ fn write_default(file: &Path) -> anyhow::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(file, DEFAULT_CONFIG_TOML)?;
+    std::fs::write(file, render(&Config::default()))?;
     Ok(())
 }
 
@@ -490,7 +551,7 @@ mod tests {
 
     #[test]
     fn default_file_parses_back_to_default_config() {
-        let parsed: Config = toml::from_str(DEFAULT_CONFIG_TOML).expect("default file must parse");
+        let parsed: Config = toml::from_str(&render(&Config::default())).expect("default file must parse");
         assert_eq!(parsed, Config::default());
     }
 
@@ -499,7 +560,7 @@ mod tests {
         let tmp = TempDir::new("create");
         let file = tmp.0.join("nested").join("config.toml");
         assert_eq!(load_or_create_at(&file), Config::default());
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), DEFAULT_CONFIG_TOML);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), render(&Config::default()));
     }
 
     #[test]
@@ -545,7 +606,7 @@ mod tests {
     fn watch_sends_reloaded_config_after_file_change() {
         let tmp = TempDir::new("watch");
         let file = tmp.file();
-        std::fs::write(&file, DEFAULT_CONFIG_TOML).unwrap();
+        std::fs::write(&file, render(&Config::default())).unwrap();
         let (tx, rx) = mpsc::channel::<Config>();
         let watcher = watch_file(file.clone(), tx).expect("start watcher");
 
@@ -572,7 +633,42 @@ mod tests {
         let no_key = "refresh_secs = 60\n[agy]\nmodel = \"\"\n";
         let out = with_autostart(no_key, true);
         assert!(toml::from_str::<Config>(&out).unwrap().autostart);
-        assert!(toml::from_str::<Config>(&with_autostart(DEFAULT_CONFIG_TOML, true)).unwrap().autostart);
+        assert!(toml::from_str::<Config>(&with_autostart(&render(&Config::default()), true)).unwrap().autostart);
         assert_eq!(with_autostart("", false), "autostart = false\n");
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn render_round_trips_custom_values() {
+        let mut c = Config::default();
+        c.refresh_secs = 120;
+        c.warn_threshold = 12.5;
+        c.services = vec![ServiceId::Agy, ServiceId::Claude];
+        c.autostart = true;
+        c.appearance.theme = ThemeMode::Dark;
+        c.appearance.claude_color = "#112233".into();
+        c.appearance.scale = 1.25;
+        c.appearance.show_window_labels = false;
+        c.placement.offset_x = -4;
+        c.placement.hide_on_fullscreen = false;
+        c.agy.model = "claude-opus-5-5-low".into();
+        c.agy.week_model = "none".into();
+        let text = render(&c);
+        assert!(text.contains("# 사용량을 다시 가져오는 간격"));
+        assert_eq!(toml::from_str::<Config>(&text).unwrap(), c);
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn save_writes_sanitized_commented_file() {
+        let dir = std::env::temp_dir().join(format!("usage-meter-save-{}", std::process::id()));
+        let file = dir.join("config.toml");
+        let mut c = Config::default();
+        c.refresh_secs = 5; // below minimum
+        save_at(&file, &c).unwrap();
+        let back = read_config(&file).unwrap();
+        assert_eq!(back.refresh_secs, 30);
+        assert!(std::fs::read_to_string(&file).unwrap().starts_with("# usage-meter 설정 파일"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

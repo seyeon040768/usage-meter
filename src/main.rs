@@ -1,11 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod config;
-mod model;
 mod platform;
 mod providers;
 mod tray;
 mod ui;
+
+// Shared with the settings app; re-exported so `crate::config` / `crate::model` paths work.
+pub(crate) use usage_meter_core::{config, model};
 
 use config::Config;
 use gpui::{
@@ -153,6 +154,7 @@ impl AppState {
         if let Some(tray) = &self.tray {
             for action in tray.poll() {
                 match action {
+                    tray::Action::OpenSettings => open_settings_app(),
                     tray::Action::Refresh => self.next_fetch_at = 0,
                     tray::Action::OpenConfig => open_config_file(),
                     tray::Action::ToggleAutostart(on) => {
@@ -252,6 +254,22 @@ fn effective_dark(config: &Config) -> bool {
         config::ThemeMode::Auto => !platform::theme::taskbar_is_light(),
         config::ThemeMode::Light => false,
         config::ThemeMode::Dark => true,
+    }
+}
+
+/// Starts `usage-meter-settings.exe` from the widget's own folder. It edits config.toml,
+/// which this process hot-reloads. The settings app keeps itself to a single window.
+fn open_settings_app() {
+    let exe = std::env::current_exe()
+        .map(|p| p.with_file_name("usage-meter-settings.exe"))
+        .unwrap_or_default();
+    if !exe.is_file() {
+        tracing::warn!("settings app not found at {}; opening config file instead", exe.display());
+        open_config_file();
+        return;
+    }
+    if let Err(e) = std::process::Command::new(&exe).spawn() {
+        tracing::warn!("cannot start {}: {e}", exe.display());
     }
 }
 
