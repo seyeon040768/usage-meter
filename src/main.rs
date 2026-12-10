@@ -56,7 +56,7 @@ fn main() {
 
     application().run(move |cx: &mut App| {
         let size = ui::widget_size(&config);
-        let dark = !platform::theme::taskbar_is_light();
+        let dark = effective_dark(&config);
         let widget_config = config.clone();
         let opened = cx.open_window(
             WindowOptions {
@@ -108,6 +108,8 @@ struct AppState {
     fetch_in_flight: Rc<Cell<bool>>,
     next_fetch_at: i64,
     dark: bool,
+    /// Last size applied when there is no overlay (it resizes the window itself).
+    size: gpui::Size<gpui::Pixels>,
 }
 
 impl AppState {
@@ -125,6 +127,7 @@ impl AppState {
             .inspect_err(|e| tracing::warn!("tray icon unavailable: {e:#}"))
             .ok();
         Self {
+            size: ui::widget_size(&config),
             config,
             handle,
             overlay,
@@ -153,6 +156,11 @@ impl AppState {
                     tray::Action::Refresh => self.next_fetch_at = 0,
                     tray::Action::OpenConfig => open_config_file(),
                     tray::Action::ToggleAutostart(on) => {
+                        // The config file is the source of truth; the reload it triggers is a no-op.
+                        self.config.autostart = on;
+                        if let Err(e) = config::set_autostart(on) {
+                            tracing::warn!("cannot save autostart to config: {e:#}");
+                        }
                         if let Err(e) = platform::autostart::set_enabled(on) {
                             tracing::warn!("autostart: {e:#}");
                         }
@@ -180,15 +188,26 @@ impl AppState {
             let _ = self.handle.update(cx, |w, _, cx| w.set_config(&c, cx));
         }
 
-        let dark = !platform::theme::taskbar_is_light();
+        let dark = effective_dark(&self.config);
         if dark != self.dark {
             self.dark = dark;
             let _ = self.handle.update(cx, |w, _, cx| w.set_dark(dark, cx));
         }
 
-        if let Some(overlay) = &self.overlay {
-            overlay.update(ui::widget_size(&self.config), &self.config.placement);
+        let size = ui::widget_size(&self.config);
+        match &self.overlay {
+            Some(overlay) => {
+                if !overlay.update(size, &self.config.placement) {
+                    // A hidden widget gets no hover-leave, so close its tooltip here.
+                    let _ = self.handle.update(cx, |w, _, cx| w.hide_tooltip(cx));
+                }
+            }
+            None if size != self.size => {
+                let _ = self.handle.update(cx, |_, window, _| window.resize(size));
+            }
+            None => {}
         }
+        self.size = size;
 
         let now = now_unix();
         if !self.fetch_in_flight.get() && now >= self.next_fetch_at {
@@ -224,6 +243,15 @@ impl AppState {
             in_flight.set(false);
         })
         .detach();
+    }
+}
+
+/// Dark text-on-light or light-on-dark, from the config override or the taskbar theme.
+fn effective_dark(config: &Config) -> bool {
+    match config.appearance.theme {
+        config::ThemeMode::Auto => !platform::theme::taskbar_is_light(),
+        config::ThemeMode::Light => false,
+        config::ThemeMode::Dark => true,
     }
 }
 

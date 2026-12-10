@@ -85,8 +85,8 @@ impl Overlay {
     /// (logical `size`, scaled by the taskbar monitor DPI) right-aligned against the tray
     /// area minus `placement.offset_x`, vertically centered in the taskbar; re-asserts
     /// topmost; hides while a fullscreen app is foreground (if enabled) or the taskbar is
-    /// auto-hidden/missing; shows again afterwards.
-    pub fn update(&self, size: Size<Pixels>, placement: &Placement) {
+    /// auto-hidden/missing; shows again afterwards. Returns whether the widget is visible.
+    pub fn update(&self, size: Size<Pixels>, placement: &Placement) -> bool {
         let target = self.target_rect(size, placement);
         let prev = self.applied.get();
         let next = match target {
@@ -123,7 +123,7 @@ impl Overlay {
                         )
                     } {
                         tracing::debug!("overlay: SetWindowPos failed: {e}");
-                        return; // retry next tick
+                        return prev.visible; // retry next tick
                     }
                 }
                 Applied {
@@ -133,6 +133,7 @@ impl Overlay {
             }
         };
         self.applied.set(next);
+        next.visible
     }
 
     /// Where the widget should be, or None when it must be hidden.

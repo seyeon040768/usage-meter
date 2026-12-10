@@ -73,9 +73,14 @@ impl UsageWidget {
             return;
         }
         if let Some(s) = self.snapshots.iter_mut().find(|s| s.service == snapshot.service) {
-            *s = snapshot;
+            *s = keep_last_values(s, snapshot, now_unix());
         }
         cx.notify();
+    }
+
+    /// Closes the tooltip (e.g. when the overlay hides the widget).
+    pub fn hide_tooltip(&mut self, cx: &mut Context<Self>) {
+        self.set_hovered(None, None, cx);
     }
 
     /// `true` when the taskbar is dark (light text), `false` for a light taskbar.
@@ -275,6 +280,23 @@ fn block_at(x: f32, blocks: usize) -> Option<usize> {
     (index < blocks && x - index as f32 * pitch < BLOCK_WIDTH).then_some(index)
 }
 
+/// A failed fetch without data must not blank values we already had: keep the previous
+/// windows (reset ones count as full again) and mark them stale with the error's reason.
+fn keep_last_values(previous: &UsageSnapshot, next: UsageSnapshot, now: i64) -> UsageSnapshot {
+    let next_empty = next.five_hour.is_none() && next.week.is_none();
+    let had_data = previous.five_hour.is_some() || previous.week.is_some();
+    match &next.status {
+        FetchStatus::Error { reason } if next_empty && had_data => UsageSnapshot {
+            service: next.service,
+            five_hour: previous.five_hour.as_ref().map(|w| w.assume_reset(now)),
+            week: previous.week.as_ref().map(|w| w.assume_reset(now)),
+            fetched_at: previous.fetched_at,
+            status: FetchStatus::Stale { reason: reason.clone() },
+        },
+        _ => next,
+    }
+}
+
 /// Logical size of the whole widget for the given config (before Windows DPI scaling).
 pub fn widget_size(config: &Config) -> Size<Pixels> {
     let n = config.services.len().max(1) as f32;
@@ -321,5 +343,25 @@ mod tests {
         config.services.truncate(1);
         config.appearance.scale = 1.5;
         assert_eq!(widget_size(&config), size(px(126.), px(66.)));
+    }
+
+    #[test]
+    fn failed_fetch_keeps_previous_values_as_stale() {
+        let prev = UsageSnapshot {
+            service: ServiceId::Claude,
+            five_hour: Some(UsageWindow { remaining_pct: 40.0, resets_at: Some(100) }),
+            week: Some(UsageWindow { remaining_pct: 70.0, resets_at: Some(1000) }),
+            fetched_at: 50,
+            status: FetchStatus::Ok,
+        };
+        let kept = keep_last_values(&prev, UsageSnapshot::error(ServiceId::Claude, "timeout"), 200);
+        assert_eq!(kept.status, FetchStatus::Stale { reason: "timeout".into() });
+        assert_eq!(kept.five_hour.unwrap().remaining_pct, 100.0); // reset passed
+        assert_eq!(kept.week.unwrap().remaining_pct, 70.0);
+        // Fresh data and errors without history pass through unchanged.
+        let pending = UsageSnapshot::pending(ServiceId::Claude);
+        let err = UsageSnapshot::error(ServiceId::Claude, "x");
+        assert_eq!(keep_last_values(&pending, err.clone(), 0), err);
+        assert_eq!(keep_last_values(&prev, prev.clone(), 0), prev);
     }
 }

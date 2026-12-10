@@ -268,6 +268,66 @@ fn read_config(file: &Path) -> anyhow::Result<Config> {
     Ok(toml::from_str::<Config>(&text)?.sanitized())
 }
 
+/// Parses a file seen by the watcher. Empty text (a save in progress) is rejected, and a file
+/// without an `autostart` key keeps `previous_autostart`, so a truncated write can never
+/// silently remove the Run key.
+fn parse_reload(text: &str, previous_autostart: bool) -> anyhow::Result<Config> {
+    anyhow::ensure!(!text.trim().is_empty(), "config file is empty");
+    let table: toml::Table = toml::from_str(text)?;
+    let has_autostart = table.contains_key("autostart");
+    let mut config = toml::from_str::<Config>(text)?.sanitized();
+    if !has_autostart {
+        config.autostart = previous_autostart;
+    }
+    Ok(config)
+}
+
+/// Writes `autostart = <on>` into the config file (replacing the existing line, keeping
+/// comments), creating the default file first if needed. Used by the tray toggle so the
+/// file stays the single source of truth.
+pub fn set_autostart(on: bool) -> anyhow::Result<()> {
+    let file = path();
+    if !file.exists() {
+        write_default(&file)?;
+    }
+    let text = std::fs::read_to_string(&file)?;
+    let tmp = file.with_extension("toml.tmp");
+    std::fs::write(&tmp, with_autostart(&text, on))?;
+    std::fs::rename(&tmp, &file)?;
+    Ok(())
+}
+
+/// Replaces the top-level `autostart = ...` line, or adds one before the first table header.
+fn with_autostart(text: &str, on: bool) -> String {
+    let line = format!("autostart = {on}");
+    let mut out = Vec::new();
+    let mut done = false;
+    let mut in_table = false;
+    for l in text.lines() {
+        let t = l.trim_start();
+        if t.starts_with('[') {
+            if !done {
+                out.push(line.clone());
+                out.push(String::new());
+                done = true;
+            }
+            in_table = true;
+        }
+        if !in_table && !done && t.starts_with("autostart") && t[9..].trim_start().starts_with('=') {
+            out.push(line.clone());
+            done = true;
+            continue;
+        }
+        out.push(l.to_string());
+    }
+    if !done {
+        out.push(line);
+    }
+    let mut s = out.join("\n");
+    s.push('\n');
+    s
+}
+
 /// Watches the config file and sends the freshly loaded, sanitized config on every change
 /// (debounced ~300 ms). Keep the returned watcher alive.
 pub fn watch(tx: mpsc::Sender<Config>) -> anyhow::Result<notify::RecommendedWatcher> {
@@ -291,10 +351,15 @@ fn watch_file(file: PathBuf, tx: mpsc::Sender<Config>) -> anyhow::Result<notify:
     })?;
     watcher.watch(&dir, notify::RecursiveMode::NonRecursive)?;
 
+    let mut last_autostart = read_config(&file).map(|c| c.autostart).unwrap_or_default();
     std::thread::Builder::new().name("config-watch".into()).spawn(move || {
-        debounce(&changed_rx, DEBOUNCE, || match read_config(&file) {
+        debounce(&changed_rx, DEBOUNCE, || match std::fs::read_to_string(&file)
+            .map_err(anyhow::Error::from)
+            .and_then(|text| parse_reload(&text, last_autostart))
+        {
             Ok(config) => {
                 tracing::info!("config changed on disk");
+                last_autostart = config.autostart;
                 let _ = tx.send(config);
             }
             // Keep the last good settings while the user is mid-edit with a broken file.
@@ -490,5 +555,24 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "refresh_secs = 90\n", "watcher must not re-create the file");
 
         drop(watcher);
+    }
+
+    #[test]
+    fn reload_rejects_empty_and_keeps_autostart_when_key_missing() {
+        assert!(parse_reload("  \n", true).is_err());
+        assert!(parse_reload("refresh_secs = 60\n", true).unwrap().autostart);
+        assert!(!parse_reload("autostart = false\n", true).unwrap().autostart);
+        assert!(parse_reload("autostart = true\n", false).unwrap().autostart);
+    }
+
+    #[test]
+    fn with_autostart_replaces_top_level_line_only() {
+        let text = "# c\nautostart = false\n\n[appearance]\nscale = 1.0\n";
+        assert_eq!(with_autostart(text, true), "# c\nautostart = true\n\n[appearance]\nscale = 1.0\n");
+        let no_key = "refresh_secs = 60\n[agy]\nmodel = \"\"\n";
+        let out = with_autostart(no_key, true);
+        assert!(toml::from_str::<Config>(&out).unwrap().autostart);
+        assert!(toml::from_str::<Config>(&with_autostart(DEFAULT_CONFIG_TOML, true)).unwrap().autostart);
+        assert_eq!(with_autostart("", false), "autostart = false\n");
     }
 }
