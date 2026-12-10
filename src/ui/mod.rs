@@ -12,18 +12,22 @@ use crate::config::{Config, parse_hex_color};
 use crate::model::{FetchStatus, ServiceId, UsageSnapshot, UsageWindow, now_unix};
 use gpui::{
     Context, Div, FontFeatures, IntoElement, MouseMoveEvent, Pixels, Render, Rgba, Size, Window,
-    WindowHandle, div, prelude::*, px, rgb, rgba, size, svg,
+    WindowHandle, div, img, prelude::*, px, rgb, rgba, size, Image, ImageFormat,
 };
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tooltip::{Anchor, TooltipView};
 
 // Logical px at scale 1.0.
-const BLOCK_WIDTH: f32 = 84.0;
+const BLOCK_WIDTH: f32 = 104.0;
 const BLOCK_GAP: f32 = 6.0;
 const HEIGHT: f32 = 44.0;
 const ROW_HEIGHT: f32 = 12.0;
-const ICON_SIZE: f32 = 15.0;
+const ICON_SIZE: f32 = 20.0;
+/// Space between the bar column and the icon.
+const ICON_GAP: f32 = 4.0;
+/// Opacity of the icon while a service has no data yet.
+const NO_DATA_ICON_OPACITY: f32 = 0.45;
 const TOOLTIP_DELAY: Duration = Duration::from_millis(400);
 const STALE_OPACITY: f32 = 0.6;
 /// Used when a configured color does not parse.
@@ -170,21 +174,36 @@ impl UsageWidget {
         let color = color_or_fallback(appearance.color_for(service));
         let has_data = snapshot.five_hour.is_some() || snapshot.week.is_some();
         let dimmed = has_data && snapshot.status != FetchStatus::Ok;
-        let icon_color = if has_data { color } else { self.text_color(0.4) };
 
+        // [ 5h bar / 1w bar ] [icon]
         div()
             .w(px(BLOCK_WIDTH * s))
             .h_full()
             .flex_none()
             .flex()
-            .flex_col()
+            .flex_row()
             .items_center()
-            .justify_between()
-            .py(px(s))
+            .gap(px(ICON_GAP * s))
             .when(dimmed, |d| d.opacity(STALE_OPACITY))
-            .child(self.row("5h", snapshot.five_hour.as_ref(), color))
-            .child(svg().data(icon(service)).size(px(ICON_SIZE * s)).text_color(icon_color))
-            .child(self.row("1w", snapshot.week.as_ref(), color))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .gap(px(4. * s))
+                    .child(self.row("5h", snapshot.five_hour.as_ref(), color))
+                    .child(self.row("1w", snapshot.week.as_ref(), color)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(ICON_SIZE * s))
+                    .when(!has_data, |d| d.opacity(NO_DATA_ICON_OPACITY))
+                    .child(img(icon(service)).size_full()),
+            )
     }
 
     /// Label, bar and remaining percentage of one window.
@@ -257,13 +276,23 @@ impl UsageWidget {
     }
 }
 
-/// Monogram glyphs, tinted with the service color.
-fn icon(service: ServiceId) -> &'static [u8] {
-    match service {
-        ServiceId::Claude => include_bytes!("../../assets/icons/claude.svg"),
-        ServiceId::Codex => include_bytes!("../../assets/icons/codex.svg"),
-        ServiceId::Agy => include_bytes!("../../assets/icons/agy.svg"),
-    }
+/// Full-color app icons (the same SVGs Herdr shows for these agents), decoded once.
+fn icon(service: ServiceId) -> Arc<Image> {
+    static ICONS: OnceLock<[Arc<Image>; 3]> = OnceLock::new();
+    let icons = ICONS.get_or_init(|| {
+        let svg = |bytes: &[u8]| Arc::new(Image::from_bytes(ImageFormat::Svg, bytes.to_vec()));
+        [
+            svg(include_bytes!("../../assets/icons/claude.svg")),
+            svg(include_bytes!("../../assets/icons/codex.svg")),
+            svg(include_bytes!("../../assets/icons/agy.svg")),
+        ]
+    });
+    let index = match service {
+        ServiceId::Claude => 0,
+        ServiceId::Codex => 1,
+        ServiceId::Agy => 2,
+    };
+    icons[index].clone()
 }
 
 fn color_or_fallback(hex: &str) -> Rgba {
@@ -328,21 +357,21 @@ mod tests {
     #[test]
     fn hit_testing_blocks() {
         assert_eq!(block_at(0., 3), Some(0));
-        assert_eq!(block_at(83.9, 3), Some(0));
-        assert_eq!(block_at(86., 3), None);
-        assert_eq!(block_at(90., 3), Some(1));
-        assert_eq!(block_at(263., 3), Some(2));
-        assert_eq!(block_at(90., 1), None);
+        assert_eq!(block_at(103.9, 3), Some(0));
+        assert_eq!(block_at(106., 3), None);
+        assert_eq!(block_at(112., 3), Some(1));
+        assert_eq!(block_at(323., 3), Some(2));
+        assert_eq!(block_at(112., 1), None);
         assert_eq!(block_at(-1., 3), None);
     }
 
     #[test]
     fn size_follows_services_and_scale() {
         let mut config = Config::default();
-        assert_eq!(widget_size(&config), size(px(264.), px(44.)));
+        assert_eq!(widget_size(&config), size(px(324.), px(44.)));
         config.services.truncate(1);
         config.appearance.scale = 1.5;
-        assert_eq!(widget_size(&config), size(px(126.), px(66.)));
+        assert_eq!(widget_size(&config), size(px(156.), px(66.)));
     }
 
     #[test]
