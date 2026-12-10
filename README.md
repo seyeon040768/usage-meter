@@ -13,7 +13,7 @@
 
 [Install](#install) · [Usage](#usage) · [Configuration](#configuration) · [Data sources](#data-sources) · [Troubleshooting](#troubleshooting) · [Development](#development)
 
-<img src="docs/images/taskbar.png" alt="Usage Meter sitting on the Windows 11 taskbar" width="610">
+<img src="docs/images/taskbar.png" alt="Usage Meter on the Windows 11 taskbar showing Claude, Codex and agy quotas" width="452">
 
 </div>
 
@@ -66,10 +66,9 @@ Services you don't use can be turned off in the settings.
 
 ### Reading the widget
 
-<img src="docs/images/widget.png" alt="Widget close-up: Claude, Codex (stale) and agy (low quota)" width="354">
-
 Each service has a block: its icon on the left, the `5h` bar on top and the `1w` bar below.
-In the capture above, Codex is dimmed (stale data) and agy's 5h window is in the warning state.
+In the screenshot at the top, Claude's 5h window (2%) and agy's 1w window (2%) are below the threshold and shown in red,
+while Codex (45% / 76%) and agy's 5h window (100%) are in their normal colors.
 
 | State | Shown as |
 |---|---|
@@ -240,7 +239,7 @@ syncs the Run key to the config file on startup.
 | Variable | Description |
 |---|---|
 | `USAGE_METER_LOG` | `tracing` filter. Default `usage_meter=info`, e.g. `usage_meter=debug`. |
-| `USAGE_METER_DEMO=1` | Debug builds only. Shows fixed sample data without credentials or network (used for the screenshots in this README). |
+| `USAGE_METER_DEMO=1` | Debug builds only. Shows fixed sample data without credentials or network. |
 
 ```powershell
 $env:USAGE_METER_DEMO = "1"; $env:USAGE_METER_LOG = "usage_meter=debug"
