@@ -1,0 +1,224 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod config;
+mod model;
+mod platform;
+mod providers;
+mod tray;
+mod ui;
+
+use config::Config;
+use gpui::{
+    App, AsyncApp, Bounds, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, point, prelude::*, px,
+};
+use gpui_platform::application;
+use model::{UsageSnapshot, now_unix};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::Duration;
+use ui::UsageWidget;
+
+const TICK: Duration = Duration::from_millis(500);
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_env("USAGE_METER_LOG")
+                .unwrap_or_else(|_| "usage_meter=info".into()),
+        )
+        .init();
+
+    let Some(_instance) = platform::single_instance::acquire() else {
+        tracing::info!("another instance is already running");
+        return;
+    };
+
+    let config = config::load_or_create();
+    if config.autostart != platform::autostart::is_enabled()
+        && let Err(e) = platform::autostart::set_enabled(config.autostart)
+    {
+        tracing::warn!("autostart: {e:#}");
+    }
+
+    application().run(move |cx: &mut App| {
+        let size = ui::widget_size(&config);
+        let dark = !platform::theme::taskbar_is_light();
+        let widget_config = config.clone();
+        let opened = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.), px(0.)), size))),
+                titlebar: None,
+                kind: WindowKind::PopUp,
+                focus: false,
+                show: true,
+                is_movable: false,
+                is_resizable: false,
+                is_minimizable: false,
+                window_background: WindowBackgroundAppearance::Transparent,
+                ..Default::default()
+            },
+            move |_, cx| cx.new(|_| UsageWidget::new(&widget_config, dark)),
+        );
+        let config = config.clone();
+        cx.spawn(async move |cx| {
+            let handle = match opened.await {
+                Ok(h) => h,
+                Err(e) => {
+                    tracing::error!("cannot open widget window: {e:#}");
+                    let _ = cx.update(|cx| cx.quit());
+                    return;
+                }
+            };
+            let overlay = handle
+                .update(cx, |_, window, _| platform::taskbar::Overlay::attach(window))
+                .ok()
+                .flatten();
+            if overlay.is_none() {
+                tracing::warn!("overlay styling unavailable; widget behaves as a normal popup");
+            }
+            AppState::new(config, handle, overlay, dark).run(cx).await;
+        })
+        .detach();
+    });
+}
+
+/// Main-thread state driven by a single 500 ms tick.
+struct AppState {
+    config: Config,
+    handle: WindowHandle<UsageWidget>,
+    overlay: Option<platform::taskbar::Overlay>,
+    providers: Arc<Vec<Box<dyn providers::Provider>>>,
+    config_rx: mpsc::Receiver<Config>,
+    _watcher: Option<notify::RecommendedWatcher>,
+    tray: Option<tray::Tray>,
+    fetch_in_flight: Rc<Cell<bool>>,
+    next_fetch_at: i64,
+    dark: bool,
+}
+
+impl AppState {
+    fn new(
+        config: Config,
+        handle: WindowHandle<UsageWidget>,
+        overlay: Option<platform::taskbar::Overlay>,
+        dark: bool,
+    ) -> Self {
+        let (tx, config_rx) = mpsc::channel();
+        let watcher = config::watch(tx)
+            .inspect_err(|e| tracing::warn!("config hot-reload disabled: {e:#}"))
+            .ok();
+        let tray = tray::Tray::new(config.autostart)
+            .inspect_err(|e| tracing::warn!("tray icon unavailable: {e:#}"))
+            .ok();
+        Self {
+            config,
+            handle,
+            overlay,
+            providers: Arc::new(providers::all()),
+            config_rx,
+            _watcher: watcher,
+            tray,
+            fetch_in_flight: Rc::new(Cell::new(false)),
+            next_fetch_at: 0,
+            dark,
+        }
+    }
+
+    async fn run(mut self, cx: &mut AsyncApp) {
+        while self.tick(cx) {
+            cx.background_executor().timer(TICK).await;
+        }
+        let _ = cx.update(|cx| cx.quit());
+    }
+
+    /// One iteration; returns false to quit. Never blocks: fetches run on a background thread.
+    fn tick(&mut self, cx: &mut AsyncApp) -> bool {
+        if let Some(tray) = &self.tray {
+            for action in tray.poll() {
+                match action {
+                    tray::Action::Refresh => self.next_fetch_at = 0,
+                    tray::Action::OpenConfig => open_config_file(),
+                    tray::Action::ToggleAutostart(on) => {
+                        if let Err(e) = platform::autostart::set_enabled(on) {
+                            tracing::warn!("autostart: {e:#}");
+                        }
+                    }
+                    tray::Action::Quit => return false,
+                }
+            }
+        }
+
+        if let Some(cfg) = self.config_rx.try_iter().last() {
+            tracing::info!("config reloaded");
+            if cfg.refresh_secs != self.config.refresh_secs || cfg.agy != self.config.agy || cfg.services != self.config.services {
+                self.next_fetch_at = 0;
+            }
+            if cfg.autostart != self.config.autostart {
+                if let Err(e) = platform::autostart::set_enabled(cfg.autostart) {
+                    tracing::warn!("autostart: {e:#}");
+                }
+                if let Some(tray) = &self.tray {
+                    tray.set_autostart_checked(cfg.autostart);
+                }
+            }
+            self.config = cfg;
+            let c = self.config.clone();
+            let _ = self.handle.update(cx, |w, _, cx| w.set_config(&c, cx));
+        }
+
+        let dark = !platform::theme::taskbar_is_light();
+        if dark != self.dark {
+            self.dark = dark;
+            let _ = self.handle.update(cx, |w, _, cx| w.set_dark(dark, cx));
+        }
+
+        if let Some(overlay) = &self.overlay {
+            overlay.update(ui::widget_size(&self.config), &self.config.placement);
+        }
+
+        let now = now_unix();
+        if !self.fetch_in_flight.get() && now >= self.next_fetch_at {
+            self.next_fetch_at = now + self.config.refresh_secs as i64;
+            self.start_fetch(cx);
+        }
+        true
+    }
+
+    fn start_fetch(&self, cx: &mut AsyncApp) {
+        self.fetch_in_flight.set(true);
+        let providers = self.providers.clone();
+        let cfg = self.config.clone();
+        let handle = self.handle;
+        let in_flight = self.fetch_in_flight.clone();
+        let task = cx.background_executor().spawn(async move {
+            providers
+                .iter()
+                .filter(|p| cfg.services.contains(&p.id()))
+                .map(|p| p.fetch(&cfg))
+                .collect::<Vec<UsageSnapshot>>()
+        });
+        cx.spawn(async move |cx| {
+            let snapshots = task.await;
+            for s in &snapshots {
+                tracing::debug!(service = %s.service, status = ?s.status, "fetched");
+            }
+            let _ = handle.update(cx, |w, _, cx| {
+                for s in snapshots {
+                    w.set_snapshot(s, cx);
+                }
+            });
+            in_flight.set(false);
+        })
+        .detach();
+    }
+}
+
+fn open_config_file() {
+    let path = config::path();
+    if let Err(e) = std::process::Command::new("explorer.exe").arg(&path).spawn() {
+        tracing::warn!("cannot open {}: {e}", path.display());
+    }
+}
