@@ -16,6 +16,7 @@ const URL: &str = "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAva
 const AGY_USER_AGENT: &str = "antigravity/1.5.27 windows/amd64";
 const CREDENTIAL_TARGET: &str = "gemini:antigravity";
 const REFRESH_HINT: &str = "agy 실행 시 갱신";
+const NO_USAGE: &str = "모델 사용량 없음";
 
 #[derive(Default)]
 pub struct AgyProvider {}
@@ -32,39 +33,56 @@ impl Provider for AgyProvider {
         let cache = cache_path();
         let now = now_unix();
         if token.is_expired(now) {
-            return cached(cache.as_deref(), &config.agy, now);
+            return cached(cache.as_deref(), &config.agy, now, None);
         }
-        let body = match request(&token.access_token) {
-            Ok(body) => body,
-            Err(HttpError::Status(401)) => return cached(cache.as_deref(), &config.agy, now),
-            // Offline or server trouble: keep showing the last known values (dimmed).
-            Err(e) => {
-                let snapshot = cached(cache.as_deref(), &config.agy, now);
-                return match snapshot.status {
-                    FetchStatus::Stale { .. } => UsageSnapshot {
-                        status: FetchStatus::Stale { reason: e.reason().to_string() },
-                        ..snapshot
-                    },
-                    _ => UsageSnapshot::error(self.id(), e.reason()),
-                };
-            }
-        };
-        let Some((five_hour, week)) = parse_models(&body, &config.agy) else {
-            return UsageSnapshot::error(self.id(), "모델 사용량 없음");
-        };
-        let snapshot = UsageSnapshot {
-            service: self.id(),
-            five_hour,
-            week,
-            fetched_at: now,
-            status: FetchStatus::Ok,
-        };
-        if let Some(path) = &cache
-            && let Err(e) = save_cache(path, &snapshot)
-        {
-            tracing::warn!("cannot write the agy cache: {e}");
+        let response = request(&token.access_token);
+        snapshot_from_response(response, cache.as_deref(), &config.agy, now)
+    }
+}
+
+/// Turns the endpoint's answer into a snapshot, falling back to the cache when it is unusable.
+fn snapshot_from_response(
+    response: Result<String, HttpError>,
+    cache: Option<&Path>,
+    config: &AgyConfig,
+    now: UnixSecs,
+) -> UsageSnapshot {
+    // Offline, server trouble or an unexpected answer: keep showing the last known values (dimmed).
+    let fall_back = |reason: &str, live: Option<&Quotas>| {
+        let snapshot = cached(cache, config, now, live);
+        match snapshot.status {
+            FetchStatus::Stale { .. } => UsageSnapshot {
+                status: FetchStatus::Stale {
+                    reason: reason.to_string(),
+                },
+                ..snapshot
+            },
+            _ => UsageSnapshot::error(ServiceId::Agy, reason),
         }
-        snapshot
+    };
+    let body = match response {
+        Ok(body) => body,
+        Err(HttpError::Status(401)) => return cached(cache, config, now, None),
+        Err(e) => return fall_back(&e.reason(), None),
+    };
+    let Some(quotas) = parse_quotas(&body) else {
+        return fall_back(NO_USAGE, None);
+    };
+    let (five_hour, week) = quotas.windows(config);
+    if five_hour.is_none() && week.is_none() {
+        return fall_back(NO_USAGE, Some(&quotas));
+    }
+    if let Some(path) = cache
+        && let Err(e) = save_cache(path, now, &quotas)
+    {
+        tracing::warn!("cannot write the agy cache: {e}");
+    }
+    UsageSnapshot {
+        service: ServiceId::Agy,
+        five_hour,
+        week,
+        fetched_at: now,
+        status: FetchStatus::Ok,
     }
 }
 
@@ -114,8 +132,31 @@ fn request(token: &str) -> Result<String, HttpError> {
     )
 }
 
-/// Returns `(five_hour, week)` of the configured models; `None` when neither is available.
-fn parse_models(json: &str, config: &AgyConfig) -> Option<Windows> {
+/// Every model's quota, so the configured models are looked up by id, live or cached.
+#[derive(Serialize, Deserialize)]
+struct Quotas {
+    default_id: Option<String>,
+    pro_id: Option<String>,
+    models: HashMap<String, WindowDto>,
+}
+
+impl Quotas {
+    /// Returns `(five_hour, week)` of the configured models.
+    fn windows(&self, config: &AgyConfig) -> Windows {
+        let window = |id: &str| self.models.get(id).map(UsageWindow::from);
+        let five_hour_id = Some(config.model.as_str())
+            .filter(|m| !m.is_empty())
+            .or(self.default_id.as_deref());
+        let week_id = match config.week_model.as_str() {
+            "none" => None,
+            "" => self.pro_id.as_deref(),
+            id => Some(id),
+        };
+        (five_hour_id.and_then(window), week_id.and_then(window))
+    }
+}
+
+fn parse_quotas(json: &str) -> Option<Quotas> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Response {
@@ -140,40 +181,34 @@ fn parse_models(json: &str, config: &AgyConfig) -> Option<Windows> {
     }
 
     let response: Response = serde_json::from_str(json).ok()?;
-    let window = |id: &str| {
-        let quota = response.models.get(id)?.quota_info.as_ref()?;
+    let window = |quota: Quota| {
         let Some(reset_time) = &quota.reset_time else {
             // No reset time: the model is not limited.
-            return Some(UsageWindow::from_remaining_fraction(1.0, None));
+            return UsageWindow::from_remaining_fraction(1.0, None);
         };
         // The API omits zero values, so a missing fraction means the quota is used up.
-        Some(UsageWindow::from_remaining_fraction(
+        UsageWindow::from_remaining_fraction(
             quota.remaining_fraction.unwrap_or(0.0),
             parse_rfc3339(reset_time),
-        ))
+        )
     };
-
-    let five_hour_id = Some(config.model.as_str())
-        .filter(|m| !m.is_empty())
-        .or(response.default_agent_model_id.as_deref());
-    let week_id = match config.week_model.as_str() {
-        "none" => None,
-        "" => response
+    Some(Quotas {
+        default_id: response.default_agent_model_id,
+        pro_id: response
             .tiered_model_ids
-            .as_ref()
-            .and_then(|t| t.pro.as_ref()?.first())
-            .map(String::as_str),
-        id => Some(id),
-    };
-    let windows = (five_hour_id.and_then(window), week_id.and_then(window));
-    (windows.0.is_some() || windows.1.is_some()).then_some(windows)
+            .and_then(|t| t.pro?.into_iter().next()),
+        models: response
+            .models
+            .into_iter()
+            .filter_map(|(id, model)| Some((id, WindowDto::from(&window(model.quota_info?)))))
+            .collect(),
+    })
 }
 
 #[derive(Serialize, Deserialize)]
 struct CacheDto {
     fetched_at: UnixSecs,
-    five_hour: Option<WindowDto>,
-    week: Option<WindowDto>,
+    quotas: Quotas,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -191,8 +226,8 @@ impl From<&UsageWindow> for WindowDto {
     }
 }
 
-impl From<WindowDto> for UsageWindow {
-    fn from(w: WindowDto) -> Self {
+impl From<&WindowDto> for UsageWindow {
+    fn from(w: &WindowDto) -> Self {
         Self {
             remaining_pct: w.remaining_pct,
             resets_at: w.resets_at,
@@ -208,13 +243,13 @@ fn cache_path() -> Option<PathBuf> {
     )
 }
 
-fn save_cache(path: &Path, snapshot: &UsageSnapshot) -> std::io::Result<()> {
-    let dto = CacheDto {
-        fetched_at: snapshot.fetched_at,
-        five_hour: snapshot.five_hour.as_ref().map(WindowDto::from),
-        week: snapshot.week.as_ref().map(WindowDto::from),
-    };
-    let json = serde_json::to_string(&dto)?;
+fn save_cache(path: &Path, fetched_at: UnixSecs, quotas: &Quotas) -> std::io::Result<()> {
+    #[derive(Serialize)]
+    struct Dto<'a> {
+        fetched_at: UnixSecs,
+        quotas: &'a Quotas,
+    }
+    let json = serde_json::to_string(&Dto { fetched_at, quotas })?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -224,22 +259,33 @@ fn save_cache(path: &Path, snapshot: &UsageSnapshot) -> std::io::Result<()> {
     std::fs::rename(&temp, path)
 }
 
-/// The last good snapshot, for when agy's token can no longer be used.
-fn cached(path: Option<&Path>, config: &AgyConfig, now: UnixSecs) -> UsageSnapshot {
+/// The last good snapshot, for when agy cannot be asked or its answer is unusable.
+/// `live` is such an answer: its default model ids are newer than the cached ones.
+fn cached(
+    path: Option<&Path>,
+    config: &AgyConfig,
+    now: UnixSecs,
+    live: Option<&Quotas>,
+) -> UsageSnapshot {
     let dto = path
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|text| serde_json::from_str::<CacheDto>(&text).ok());
-    let Some(dto) = dto else {
+    let Some(mut dto) = dto else {
         return UsageSnapshot::error(ServiceId::Agy, REFRESH_HINT);
     };
-    let restore = |w: WindowDto| UsageWindow::from(w).assume_reset(now);
+    if let Some(live) = live {
+        if live.default_id.is_some() {
+            dto.quotas.default_id.clone_from(&live.default_id);
+        }
+        if live.pro_id.is_some() {
+            dto.quotas.pro_id.clone_from(&live.pro_id);
+        }
+    }
+    let (five_hour, week) = dto.quotas.windows(config);
     UsageSnapshot {
         service: ServiceId::Agy,
-        five_hour: dto.five_hour.map(restore),
-        week: dto
-            .week
-            .filter(|_| config.week_model != "none")
-            .map(restore),
+        five_hour: five_hour.map(|w| w.assume_reset(now)),
+        week: week.map(|w| w.assume_reset(now)),
         fetched_at: dto.fetched_at,
         status: FetchStatus::Stale {
             reason: REFRESH_HINT.into(),
@@ -258,6 +304,118 @@ mod tests {
             model: model.into(),
             week_model: week_model.into(),
         }
+    }
+
+    fn parse_models(json: &str, config: &AgyConfig) -> Option<Windows> {
+        let windows = parse_quotas(json)?.windows(config);
+        (windows.0.is_some() || windows.1.is_some()).then_some(windows)
+    }
+
+    /// A cache directory removed on drop.
+    struct TempCache(PathBuf);
+
+    impl TempCache {
+        fn new(name: &str) -> Self {
+            let dir = format!("usage-meter-agy-{name}-{}", std::process::id());
+            Self(std::env::temp_dir().join(dir))
+        }
+
+        fn file(&self) -> PathBuf {
+            self.0.join("agy-cache.json")
+        }
+    }
+
+    impl Drop for TempCache {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Models "a" (10%) and "b" (20%) are the defaults, "c" (30%) is not.
+    const THREE_MODELS: &str = r#"{"models":{
+        "a":{"quotaInfo":{"remainingFraction":0.1,"resetTime":"2026-12-10T23:00:00Z"}},
+        "b":{"quotaInfo":{"remainingFraction":0.2,"resetTime":"2026-12-10T23:00:00Z"}},
+        "c":{"quotaInfo":{"remainingFraction":0.3,"resetTime":"2026-12-10T23:00:00Z"}}},
+        "defaultAgentModelId":"a","tieredModelIds":{"pro":["b"]}}"#;
+
+    fn percents(s: &UsageSnapshot) -> (Option<f32>, Option<f32>) {
+        let pct = |w: &Option<UsageWindow>| w.as_ref().map(|w| w.remaining_pct.round());
+        (pct(&s.five_hour), pct(&s.week))
+    }
+
+    fn stale(reason: &str) -> FetchStatus {
+        FetchStatus::Stale {
+            reason: reason.into(),
+        }
+    }
+
+    #[test]
+    fn cache_follows_the_configured_model_ids() {
+        let cache = TempCache::new("ids");
+        let path = cache.file();
+        let live =
+            snapshot_from_response(Ok(THREE_MODELS.into()), Some(&path), &config("", "none"), 0);
+        assert_eq!(percents(&live), (Some(10.0), None));
+
+        let read = |model, week| percents(&cached(Some(&path), &config(model, week), 0, None));
+        assert_eq!(read("", ""), (Some(10.0), Some(20.0)));
+        assert_eq!(read("c", "a"), (Some(30.0), Some(10.0)));
+        assert_eq!(read("gone", "none"), (None, None));
+        assert_eq!(read("", "gone"), (Some(10.0), None));
+    }
+
+    #[test]
+    fn cache_without_model_ids_is_ignored() {
+        let cache = TempCache::new("old-format");
+        std::fs::create_dir_all(&cache.0).unwrap();
+        let old =
+            r#"{"fetched_at":1,"five_hour":{"remaining_pct":5.0,"resets_at":null},"week":null}"#;
+        std::fs::write(cache.file(), old).unwrap();
+        let snapshot = cached(Some(&cache.file()), &AgyConfig::default(), 0, None);
+        assert_eq!(
+            snapshot,
+            UsageSnapshot {
+                fetched_at: snapshot.fetched_at,
+                ..UsageSnapshot::error(ServiceId::Agy, REFRESH_HINT)
+            }
+        );
+    }
+
+    #[test]
+    fn unusable_responses_fall_back_to_the_cache() {
+        let cache = TempCache::new("fallback");
+        let path = cache.file();
+        let default = AgyConfig::default();
+        let ask = |response: Result<&str, HttpError>, config: &AgyConfig| {
+            snapshot_from_response(response.map(String::from), Some(&path), config, 5)
+        };
+
+        let without_cache = ask(Ok("{}"), &default);
+        assert_eq!(
+            without_cache.status,
+            FetchStatus::Error {
+                reason: NO_USAGE.into()
+            }
+        );
+
+        ask(Ok(THREE_MODELS), &default);
+        for body in ["{}", "garbage", r#"{"models":{}}"#] {
+            let snapshot = ask(Ok(body), &default);
+            assert_eq!(snapshot.status, stale(NO_USAGE), "{body}");
+            assert_eq!(percents(&snapshot), (Some(10.0), Some(20.0)), "{body}");
+        }
+        let offline = ask(Err(HttpError::Status(500)), &default);
+        assert_eq!(offline.status, stale(&HttpError::Status(500).reason()));
+        assert_eq!(percents(&offline), (Some(10.0), Some(20.0)));
+
+        // A configured model nobody knows gets no other model's numbers.
+        let unknown = ask(Ok(THREE_MODELS), &config("gone", "none"));
+        assert_eq!(unknown.status, stale(NO_USAGE));
+        assert_eq!(percents(&unknown), (None, None));
+
+        // Nor does a new server default that has no quota yet.
+        let moved = r#"{"models":{},"defaultAgentModelId":"new","tieredModelIds":{"pro":["c"]}}"#;
+        assert_eq!(percents(&ask(Ok(moved), &default)), (None, Some(30.0)));
     }
 
     #[test]
@@ -333,8 +491,20 @@ mod tests {
 
     #[test]
     fn cache_round_trip_assumes_reset() {
-        let dir = std::env::temp_dir().join(format!("usage-meter-agy-{}", std::process::id()));
-        let path = dir.join("agy-cache.json");
+        let cache = TempCache::new("round-trip");
+        let path = cache.file();
+        let window = |remaining_pct, resets_at| WindowDto {
+            remaining_pct,
+            resets_at: Some(resets_at),
+        };
+        let quotas = Quotas {
+            default_id: Some("a".into()),
+            pro_id: Some("b".into()),
+            models: HashMap::from([
+                ("a".into(), window(8.5, 100)),
+                ("b".into(), window(40.0, 1000)),
+            ]),
+        };
         let snapshot = UsageSnapshot {
             service: ServiceId::Agy,
             five_hour: Some(UsageWindow {
@@ -348,19 +518,16 @@ mod tests {
             fetched_at: 50,
             status: FetchStatus::Ok,
         };
-        save_cache(&path, &snapshot).unwrap();
-        save_cache(&path, &snapshot).unwrap(); // overwriting works
+        save_cache(&path, 50, &quotas).unwrap();
+        save_cache(&path, 50, &quotas).unwrap(); // overwriting works
 
-        let before = cached(Some(&path), &AgyConfig::default(), 99);
-        let after = cached(Some(&path), &AgyConfig::default(), 100);
-        let no_week = cached(Some(&path), &config("", "none"), 99);
+        let before = cached(Some(&path), &AgyConfig::default(), 99, None);
+        let after = cached(Some(&path), &AgyConfig::default(), 100, None);
+        let no_week = cached(Some(&path), &config("", "none"), 99, None);
         std::fs::write(&path, "garbage").unwrap();
-        let corrupt = cached(Some(&path), &AgyConfig::default(), 99);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let corrupt = cached(Some(&path), &AgyConfig::default(), 99, None);
 
-        let stale = FetchStatus::Stale {
-            reason: REFRESH_HINT.into(),
-        };
+        let stale = stale(REFRESH_HINT);
         assert_eq!(
             before,
             UsageSnapshot {
@@ -380,7 +547,7 @@ mod tests {
         assert_eq!(no_week.week, None);
         assert!(matches!(corrupt.status, FetchStatus::Error { .. }));
         assert!(matches!(
-            cached(None, &AgyConfig::default(), 0).status,
+            cached(None, &AgyConfig::default(), 0, None).status,
             FetchStatus::Error { .. }
         ));
     }

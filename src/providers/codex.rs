@@ -18,6 +18,8 @@ const WEEK_SECS: i64 = 604_800;
 const TAIL_BYTES: u64 = 256 * 1024;
 /// A just-started session has no rate limits yet, so look at a few older logs too.
 const MAX_LOGS: usize = 5;
+/// A resumed session stays in the folder of the day it started, so look this many days back.
+const LOG_DAYS: usize = 7;
 
 #[derive(Default)]
 pub struct CodexProvider {}
@@ -196,7 +198,8 @@ fn fallback(sessions: &Path, reason: String, now: UnixSecs) -> UsageSnapshot {
     }
 }
 
-/// Up to `MAX_LOGS` `YYYY/MM/DD/rollout-*.jsonl` files, newest day first, newest file first.
+/// The `MAX_LOGS` most recently modified `YYYY/MM/DD/rollout-*.jsonl` files of the newest
+/// `LOG_DAYS` day folders.
 fn newest_logs(sessions: &Path) -> Vec<PathBuf> {
     fn children_newest_first(dir: &Path) -> Vec<PathBuf> {
         let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -213,24 +216,19 @@ fn newest_logs(sessions: &Path) -> Vec<PathBuf> {
             .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(".jsonl"))
     }
 
-    let mut logs = Vec::new();
-    for year in children_newest_first(sessions) {
-        for month in children_newest_first(&year) {
-            for day in children_newest_first(&month) {
-                let mut files = children_newest_first(&day);
-                files.retain(|p| is_rollout(p));
-                // A resumed session keeps its old name, so order by modification time.
-                files.sort_by_key(|p| {
-                    std::cmp::Reverse(std::fs::metadata(p).and_then(|m| m.modified()).ok())
-                });
-                logs.extend(files);
-                if logs.len() >= MAX_LOGS {
-                    logs.truncate(MAX_LOGS);
-                    return logs;
-                }
-            }
-        }
-    }
+    let mut logs: Vec<PathBuf> = children_newest_first(sessions)
+        .into_iter()
+        .flat_map(|year| children_newest_first(&year))
+        .flat_map(|month| children_newest_first(&month))
+        .take(LOG_DAYS)
+        .flat_map(|day| children_newest_first(&day))
+        .filter(|p| is_rollout(p))
+        .collect();
+    // A resumed session keeps its old name and folder, so order by modification time.
+    logs.sort_by_cached_key(|p| {
+        std::cmp::Reverse(std::fs::metadata(p).and_then(|m| m.modified()).ok())
+    });
+    logs.truncate(MAX_LOGS);
     logs
 }
 
@@ -346,6 +344,34 @@ mod tests {
         // The 5h window has reset by `now`; the weekly one has not.
         assert_eq!(snapshot.five_hour.unwrap().remaining_pct, 100.0);
         assert_eq!(snapshot.week, window(81.0, 1797501415));
+    }
+
+    #[test]
+    fn resumed_session_in_an_older_folder_wins() {
+        let root =
+            std::env::temp_dir().join(format!("usage-meter-codex-resume-{}", std::process::id()));
+        let write = |day: &str, used: &str, modified_secs: u64| {
+            let dir = root.join("2026").join("12").join(day);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(format!("rollout-{day}.jsonl"));
+            std::fs::write(&path, ROLLOUT.replace("21.0", used)).unwrap();
+            let modified = UNIX_EPOCH + std::time::Duration::from_secs(modified_secs);
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(modified).unwrap();
+        };
+        write("09", "60.0", 2000); // started earlier, resumed last
+        write("10", "30.0", 1000);
+        // Beyond the day limit, however recently it was touched.
+        write("01", "90.0", 3000);
+        for day in 3..=8 {
+            write(&format!("{day:02}"), "10.0", 500);
+        }
+
+        let snapshot = fallback(&root, "HTTP 500".into(), 0);
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(snapshot.five_hour.unwrap().remaining_pct, 40.0);
+        assert_eq!(snapshot.fetched_at, 2000);
     }
 
     #[test]
