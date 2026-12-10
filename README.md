@@ -13,7 +13,7 @@
 
 [Install](#install) · [Usage](#usage) · [Configuration](#configuration) · [Data sources](#data-sources) · [Troubleshooting](#troubleshooting) · [Development](#development)
 
-<img src="docs/images/taskbar.png" alt="Usage Meter on the Windows 11 taskbar showing Claude, Codex and agy quotas" width="452">
+<img src="docs/images/taskbar.png" alt="Usage Meter on the Windows 11 taskbar showing Claude, Codex and agy quotas" width="446">
 
 </div>
 
