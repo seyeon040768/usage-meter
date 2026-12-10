@@ -31,10 +31,12 @@ Rust(edition 2024)로 작성했고 UI는 gpui 0.3, 트레이 아이콘은 tray-i
 `rustup`이 있으면 처음 빌드할 때 자동으로 설치됩니다.
 
 ```powershell
-cargo build --release
+cargo build --release --workspace
 ```
 
-실행 파일은 `target\release\usage-meter.exe`에 생깁니다. 출력 경로는 `.cargo/config.toml`의
+`cargo build --release --workspace`로 빌드하면 위젯 `target\release\usage-meter.exe`와 설정 프로그램
+`target\release\usage-meter-settings.exe`가 함께 생깁니다. 두 파일은 같은 폴더에 두세요.
+실행 파일은 `target\release\`에 생깁니다. 출력 경로는 `.cargo/config.toml`의
 `build.target-dir` 설정에 따라 달라질 수 있습니다.
 
 릴리스 빌드는 콘솔 창 없이 실행되므로 로그를 볼 수 없습니다. 로그가 필요하면 `cargo run`으로 디버그 빌드를 실행하세요.
@@ -50,10 +52,17 @@ cargo build --release
 
 | 메뉴 | 동작 |
 |---|---|
+| 설정… | 설정 프로그램(`usage-meter-settings.exe`)을 엽니다. 없으면 설정 파일을 엽니다. |
 | 지금 새로고침 | 다음 주기를 기다리지 않고 모든 서비스의 사용량을 즉시 다시 가져옵니다. |
 | 설정 파일 열기 | `%APPDATA%\usage-meter\config.toml`을 탐색기로 엽니다. |
 | Windows 시작 시 실행 | 체크하면 로그인 시 자동 실행되도록 등록합니다(HKCU Run 키). `autostart` 설정과 같습니다. |
 | 종료 | 위젯과 트레이 아이콘을 닫고 종료합니다. |
+
+## 설정 프로그램
+
+트레이의 "설정…" 또는 `usage-meter-settings.exe`로 엽니다. 아래 설정 파일의 모든 항목을 화면에서 바꿀 수 있고,
+**저장**하면 실행 중인 위젯에 바로 반영됩니다. agy 모델 목록은 마지막으로 받아온 agy 사용량 캐시
+(`%APPDATA%\usage-meter\agy-cache.json`)에서 가져오므로, agy를 한 번도 실행하지 않았다면 직접 입력해야 합니다.
 
 ## 설정 파일
 
