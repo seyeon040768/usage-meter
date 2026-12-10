@@ -31,6 +31,17 @@ fn main() {
         )
         .init();
 
+    // Sharp rendering at >100% scaling; gpui does not opt in by itself. Must precede any window.
+    // SAFETY: plain Win32 call with a constant argument; failure only means we stay DPI-unaware.
+    unsafe {
+        use windows::Win32::UI::HiDpi::{
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+        };
+        if let Err(e) = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) {
+            tracing::debug!("DPI awareness unchanged (already set by manifest?): {e}");
+        }
+    }
+
     let Some(_instance) = platform::single_instance::acquire() else {
         tracing::info!("another instance is already running");
         return;
@@ -68,7 +79,7 @@ fn main() {
                 Ok(h) => h,
                 Err(e) => {
                     tracing::error!("cannot open widget window: {e:#}");
-                    let _ = cx.update(|cx| cx.quit());
+                    cx.update(|cx| cx.quit());
                     return;
                 }
             };
@@ -131,7 +142,7 @@ impl AppState {
         while self.tick(cx) {
             cx.background_executor().timer(TICK).await;
         }
-        let _ = cx.update(|cx| cx.quit());
+        cx.update(|cx| cx.quit());
     }
 
     /// One iteration; returns false to quit. Never blocks: fetches run on a background thread.

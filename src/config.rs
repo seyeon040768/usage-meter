@@ -62,7 +62,7 @@ pub struct Placement {
     pub hide_on_fullscreen: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgyConfig {
     /// Model whose quota fills the top ("5h") bar. Empty = server's default agent model.
@@ -105,11 +105,6 @@ impl Default for Placement {
     }
 }
 
-impl Default for AgyConfig {
-    fn default() -> Self {
-        Self { model: String::new(), week_model: String::new() }
-    }
-}
 
 impl Appearance {
     pub fn color_for(&self, service: ServiceId) -> &str {

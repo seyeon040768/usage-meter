@@ -5,8 +5,9 @@ use gpui::{Pixels, Size, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::Cell;
 use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_UNAWARE, GetAwarenessFromDpiAwarenessContext, GetDpiForWindow,
@@ -14,7 +15,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Shell::{ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GW_HWNDPREV, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow,
+    FindWindowExW, FindWindowW, GW_HWNDPREV, GetClientRect, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow,
     GetWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsWindowVisible, SW_HIDE,
     SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
@@ -106,15 +107,18 @@ impl Overlay {
                     if !moved {
                         flags |= SWP_NOMOVE | SWP_NOSIZE;
                     }
+                    // `rect` is where the drawn (client) area must be; grow it by the
+                    // window's invisible frame so the client area lands exactly there.
+                    let outer = with_frame(self.hwnd, rect);
                     // SAFETY: valid HWND.
                     if let Err(e) = unsafe {
                         SetWindowPos(
                             self.hwnd,
                             Some(HWND_TOPMOST),
-                            rect.left,
-                            rect.top,
-                            rect.width(),
-                            rect.height(),
+                            outer.left,
+                            outer.top,
+                            outer.width(),
+                            outer.height(),
                             flags,
                         )
                     } {
@@ -203,6 +207,26 @@ impl Overlay {
         }
         false
     }
+}
+
+/// Expands a desired client-area rect into the outer window rect, using the current
+/// difference between the window rect and its client rect (gpui windows keep a frame).
+fn with_frame(hwnd: HWND, client_target: Rect) -> Rect {
+    let Some(outer) = window_rect(hwnd) else {
+        return client_target;
+    };
+    let mut client = RECT::default();
+    let mut origin = POINT::default();
+    // SAFETY: out pointers valid; HWND is live.
+    let ok = unsafe { GetClientRect(hwnd, &mut client).is_ok() && ClientToScreen(hwnd, &mut origin).as_bool() };
+    if !ok {
+        return client_target;
+    }
+    geometry::outer_for_client(
+        outer,
+        Rect::new(origin.x, origin.y, origin.x + client.right, origin.y + client.bottom),
+        client_target,
+    )
 }
 
 fn window_rect(hwnd: HWND) -> Option<Rect> {

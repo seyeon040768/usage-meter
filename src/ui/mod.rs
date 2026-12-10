@@ -235,7 +235,7 @@ impl UsageWidget {
             )
             .child(
                 div()
-                    .w(px(27. * s))
+                    .w(px(31. * s))
                     .flex_none()
                     .flex()
                     .justify_end()

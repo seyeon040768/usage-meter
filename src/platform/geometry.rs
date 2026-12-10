@@ -94,6 +94,21 @@ pub(crate) fn is_fullscreen(window: Rect, monitor: Rect) -> bool {
     !monitor.is_empty() && window.contains(&monitor)
 }
 
+/// Given a window's current outer and client rects (screen coords), returns the outer rect
+/// that puts the client area at `client_target`. Negative insets (no frame) count as zero.
+pub(crate) fn outer_for_client(outer: Rect, client: Rect, client_target: Rect) -> Rect {
+    let l = (client.left - outer.left).max(0);
+    let t = (client.top - outer.top).max(0);
+    let r = (outer.right - client.right).max(0);
+    let b = (outer.bottom - client.bottom).max(0);
+    Rect::new(
+        client_target.left - l,
+        client_target.top - t,
+        client_target.right + r,
+        client_target.bottom + b,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,5 +193,15 @@ mod tests {
         let a = Rect::new(0, 0, 10, 10);
         assert!(a.intersects(&Rect::new(5, 5, 15, 15)));
         assert!(!a.intersects(&Rect::new(10, 0, 20, 10)));
+    }
+
+    #[test]
+    fn outer_for_client_adds_frame_insets() {
+        let outer = Rect::new(100, 200, 380, 252);
+        let client = Rect::new(108, 200, 372, 244);
+        let target = Rect::new(1294, 1034, 1558, 1078);
+        assert_eq!(outer_for_client(outer, client, target), Rect::new(1286, 1034, 1566, 1086));
+        // Frameless window: unchanged.
+        assert_eq!(outer_for_client(target, target, target), target);
     }
 }
