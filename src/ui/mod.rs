@@ -175,7 +175,7 @@ impl UsageWidget {
         let has_data = snapshot.five_hour.is_some() || snapshot.week.is_some();
         let dimmed = has_data && snapshot.status != FetchStatus::Ok;
 
-        // [ 5h bar / 1w bar ] [icon]
+        // [icon] [ 5h bar / 1w bar ]
         div()
             .w(px(BLOCK_WIDTH * s))
             .h_full()
@@ -187,6 +187,13 @@ impl UsageWidget {
             .when(dimmed, |d| d.opacity(STALE_OPACITY))
             .child(
                 div()
+                    .flex_none()
+                    .size(px(ICON_SIZE * s))
+                    .when(!has_data, |d| d.opacity(NO_DATA_ICON_OPACITY))
+                    .child(img(icon(service)).size_full()),
+            )
+            .child(
+                div()
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -196,13 +203,6 @@ impl UsageWidget {
                     .gap(px(4. * s))
                     .child(self.row("5h", snapshot.five_hour.as_ref(), color))
                     .child(self.row("1w", snapshot.week.as_ref(), color)),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(ICON_SIZE * s))
-                    .when(!has_data, |d| d.opacity(NO_DATA_ICON_OPACITY))
-                    .child(img(icon(service)).size_full()),
             )
     }
 
