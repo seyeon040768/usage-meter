@@ -37,7 +37,17 @@ impl Provider for AgyProvider {
         let body = match request(&token.access_token) {
             Ok(body) => body,
             Err(HttpError::Status(401)) => return cached(cache.as_deref(), &config.agy, now),
-            Err(e) => return UsageSnapshot::error(self.id(), e.reason()),
+            // Offline or server trouble: keep showing the last known values (dimmed).
+            Err(e) => {
+                let snapshot = cached(cache.as_deref(), &config.agy, now);
+                return match snapshot.status {
+                    FetchStatus::Stale { .. } => UsageSnapshot {
+                        status: FetchStatus::Stale { reason: e.reason().to_string() },
+                        ..snapshot
+                    },
+                    _ => UsageSnapshot::error(self.id(), e.reason()),
+                };
+            }
         };
         let Some((five_hour, week)) = parse_models(&body, &config.agy) else {
             return UsageSnapshot::error(self.id(), "모델 사용량 없음");
