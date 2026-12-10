@@ -4,7 +4,13 @@
 //! Implementation of loading / default file / watching is filled in by the `docs` agent.
 
 use crate::model::ServiceId;
+use anyhow::Context;
+use notify::Watcher;
 use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -121,27 +127,373 @@ pub fn parse_hex_color(s: &str) -> Option<u32> {
     (s.len() == 6).then(|| u32::from_str_radix(s, 16).ok()).flatten()
 }
 
+const MIN_REFRESH_SECS: u64 = 30;
+const DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// Default file written on first run. Must parse back to exactly `Config::default()` (unit-tested).
+const DEFAULT_CONFIG_TOML: &str = r##"# usage-meter 설정 파일
+# 이 파일을 저장하면 실행 중인 위젯에 바로 반영됩니다.
+# 허용 범위를 벗어난 값은 가장 가까운 허용 값으로 보정됩니다.
+
+# 사용량을 다시 가져오는 간격(초). 최소 30. 기본 60.
+refresh_secs = 60
+
+# 남은 사용량(%)이 이 값보다 작아지면 막대와 숫자를 경고 색으로 표시합니다. 0~100. 기본 10.
+warn_threshold = 10.0
+
+# 표시할 서비스를 왼쪽에서 오른쪽 순서로 적습니다. 숨기려면 목록에서 뺍니다.
+# 사용 가능한 값: "claude", "codex", "agy". 같은 서비스가 여러 번 있으면 첫 번째만 사용합니다.
+services = ["claude", "codex", "agy"]
+
+# Windows 시작 시 자동 실행 여부(true/false). 트레이 메뉴의 "Windows 시작 시 실행"과 같은 설정입니다.
+autostart = false
+
+[appearance]
+# 테마. "auto"는 작업표시줄 색을 따르고, "light" 또는 "dark"는 고정합니다.
+theme = "auto"
+
+# Claude 막대 색. "#RRGGBB" 형식입니다.
+claude_color = "#D97757"
+
+# Codex 막대 색. "#RRGGBB" 형식입니다.
+codex_color = "#10A37F"
+
+# agy 막대 색. "#RRGGBB" 형식입니다.
+agy_color = "#4285F4"
+
+# 경고 색. warn_threshold보다 남은 양이 적을 때 쓰입니다. "#RRGGBB" 형식입니다.
+warn_color = "#E5484D"
+
+# 위젯 크기 추가 배율. Windows 배율 위에 곱해집니다. 0.75~1.5. 기본 1.0.
+scale = 1.0
+
+# 막대 옆에 "5h", "1w" 라벨을 표시할지 여부(true/false).
+show_window_labels = true
+
+[placement]
+# 위젯 오른쪽 가장자리와 시스템 트레이 영역 사이 간격(논리 픽셀). 기본 8.
+offset_x = 8
+
+# 전체 화면 앱이 앞에 있을 때 위젯을 숨길지 여부(true/false).
+hide_on_fullscreen = true
+
+[agy]
+# 위쪽 "5h" 막대에 쓸 모델 이름. 비워 두면 서버가 정한 기본 에이전트 모델을 씁니다.
+model = ""
+
+# 아래쪽 "1w" 막대에 쓸 모델 이름. 비워 두면 "pro" 계열 모델을 쓰고, "none"이면 '—'로 표시합니다.
+week_model = ""
+"##;
+
 impl Config {
-    /// Clamps out-of-range values (refresh_secs >= 30, scale 0.75..=1.5, threshold 0..=100,
-    /// drops duplicate services). STUB — implemented by the `docs` agent.
-    pub fn sanitized(self) -> Self {
+    /// Clamps out-of-range values and repairs invalid ones so every consumer gets a usable config:
+    /// `refresh_secs >= 30`, `warn_threshold` in 0..=100, duplicate services removed (first wins).
+    pub fn sanitized(mut self) -> Self {
+        self.refresh_secs = self.refresh_secs.max(MIN_REFRESH_SECS);
+        self.warn_threshold = if self.warn_threshold.is_finite() {
+            self.warn_threshold.clamp(0.0, 100.0)
+        } else {
+            Config::default().warn_threshold
+        };
+        self.services = dedup_services(self.services);
+        self.appearance = self.appearance.sanitized();
         self
     }
 }
 
-/// `%APPDATA%\usage-meter\config.toml`. STUB — implemented by the `docs` agent.
-pub fn path() -> std::path::PathBuf {
+impl Appearance {
+    /// Clamps `scale` to 0.75..=1.5 and replaces invalid hex colors with their defaults.
+    fn sanitized(mut self) -> Self {
+        let defaults = Appearance::default();
+        self.scale = if self.scale.is_finite() {
+            self.scale.clamp(0.75, 1.5)
+        } else {
+            defaults.scale
+        };
+        self.claude_color = color_or(self.claude_color, &defaults.claude_color);
+        self.codex_color = color_or(self.codex_color, &defaults.codex_color);
+        self.agy_color = color_or(self.agy_color, &defaults.agy_color);
+        self.warn_color = color_or(self.warn_color, &defaults.warn_color);
+        self
+    }
+}
+
+fn color_or(value: String, fallback: &str) -> String {
+    if parse_hex_color(&value).is_some() { value } else { fallback.to_owned() }
+}
+
+fn dedup_services(services: Vec<ServiceId>) -> Vec<ServiceId> {
+    let mut unique = Vec::with_capacity(services.len());
+    for service in services {
+        if !unique.contains(&service) {
+            unique.push(service);
+        }
+    }
+    unique
+}
+
+/// `%APPDATA%\usage-meter\config.toml`.
+pub fn path() -> PathBuf {
     dirs::config_dir().unwrap_or_default().join("usage-meter").join("config.toml")
 }
 
 /// Loads the config, writing a commented default file first if none exists.
-/// Parse errors are logged and the defaults are returned. STUB — implemented by the `docs` agent.
+/// Parse errors are logged and the defaults are returned. Always sanitized.
 pub fn load_or_create() -> Config {
-    Config::default()
+    load_or_create_at(&path())
+}
+
+fn load_or_create_at(file: &Path) -> Config {
+    if !file.exists() {
+        match write_default(file) {
+            Ok(()) => tracing::info!("created default config at {}", file.display()),
+            Err(e) => tracing::warn!("cannot create default config {}: {e:#}", file.display()),
+        }
+        return Config::default();
+    }
+    match read_config(file) {
+        Ok(config) => config,
+        Err(e) => {
+            tracing::warn!("config {} is invalid, using defaults: {e:#}", file.display());
+            Config::default()
+        }
+    }
+}
+
+fn write_default(file: &Path) -> anyhow::Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(file, DEFAULT_CONFIG_TOML)?;
+    Ok(())
+}
+
+fn read_config(file: &Path) -> anyhow::Result<Config> {
+    let text = std::fs::read_to_string(file)?;
+    Ok(toml::from_str::<Config>(&text)?.sanitized())
 }
 
 /// Watches the config file and sends the freshly loaded, sanitized config on every change
-/// (debounced ~300 ms). Keep the returned watcher alive. STUB — implemented by the `docs` agent.
-pub fn watch(_tx: std::sync::mpsc::Sender<Config>) -> anyhow::Result<notify::RecommendedWatcher> {
-    anyhow::bail!("not implemented")
+/// (debounced ~300 ms). Keep the returned watcher alive.
+pub fn watch(tx: mpsc::Sender<Config>) -> anyhow::Result<notify::RecommendedWatcher> {
+    watch_file(path(), tx)
+}
+
+/// Watches the directory containing `file` (editors often replace files atomically, which
+/// a watch on the file itself would miss) and reloads `file` when it changes.
+fn watch_file(file: PathBuf, tx: mpsc::Sender<Config>) -> anyhow::Result<notify::RecommendedWatcher> {
+    let dir = file.parent().context("config path has no parent directory")?.to_path_buf();
+    let name = file.file_name().context("config path has no file name")?.to_os_string();
+    std::fs::create_dir_all(&dir)?;
+
+    let (changed_tx, changed_rx) = mpsc::channel::<()>();
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
+        Ok(event) if is_content_change(&event, &name) => {
+            let _ = changed_tx.send(());
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!("config watch error: {e}"),
+    })?;
+    watcher.watch(&dir, notify::RecursiveMode::NonRecursive)?;
+
+    std::thread::Builder::new().name("config-watch".into()).spawn(move || {
+        debounce(&changed_rx, DEBOUNCE, || match read_config(&file) {
+            Ok(config) => {
+                tracing::info!("config changed on disk");
+                let _ = tx.send(config);
+            }
+            // Keep the last good settings while the user is mid-edit with a broken file.
+            Err(e) => tracing::warn!("config reload skipped, keeping current settings: {e:#}"),
+        });
+    })?;
+    Ok(watcher)
+}
+
+fn is_content_change(event: &notify::Event, name: &OsStr) -> bool {
+    !matches!(event.kind, notify::EventKind::Access(_))
+        && event.paths.iter().any(|p| p.file_name() == Some(name))
+}
+
+/// Calls `on_settled` once per burst of events: after the first event, waits until `quiet`
+/// passes with no further event. Returns when the sender side is dropped.
+fn debounce(events: &mpsc::Receiver<()>, quiet: Duration, mut on_settled: impl FnMut()) {
+    while events.recv().is_ok() {
+        loop {
+            match events.recv_timeout(quiet) {
+                Ok(()) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    on_settled();
+                    return;
+                }
+            }
+        }
+        on_settled();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Removes its directory when dropped, so tests leave no files behind.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("usage-meter-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+
+        fn file(&self) -> PathBuf {
+            self.0.join("config.toml")
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn sanitize_clamps_refresh_and_threshold() {
+        let cfg = Config { refresh_secs: 5, warn_threshold: 250.0, ..Config::default() }.sanitized();
+        assert_eq!(cfg.refresh_secs, 30);
+        assert_eq!(cfg.warn_threshold, 100.0);
+
+        let cfg = Config { warn_threshold: -3.0, ..Config::default() }.sanitized();
+        assert_eq!(cfg.warn_threshold, 0.0);
+
+        let cfg = Config { warn_threshold: f32::NAN, ..Config::default() }.sanitized();
+        assert_eq!(cfg.warn_threshold, Config::default().warn_threshold);
+
+        let cfg = Config { refresh_secs: 90, ..Config::default() }.sanitized();
+        assert_eq!(cfg.refresh_secs, 90);
+    }
+
+    #[test]
+    fn sanitize_clamps_scale() {
+        let with_scale = |scale: f32| {
+            Config { appearance: Appearance { scale, ..Appearance::default() }, ..Config::default() }
+                .sanitized()
+                .appearance
+                .scale
+        };
+        assert_eq!(with_scale(0.1), 0.75);
+        assert_eq!(with_scale(9.0), 1.5);
+        assert_eq!(with_scale(f32::INFINITY), 1.0);
+        assert_eq!(with_scale(1.2), 1.2);
+    }
+
+    #[test]
+    fn sanitize_removes_duplicate_services_keeping_first() {
+        let cfg = Config {
+            services: vec![ServiceId::Codex, ServiceId::Claude, ServiceId::Codex, ServiceId::Agy, ServiceId::Claude],
+            ..Config::default()
+        }
+        .sanitized();
+        assert_eq!(cfg.services, vec![ServiceId::Codex, ServiceId::Claude, ServiceId::Agy]);
+    }
+
+    #[test]
+    fn sanitize_replaces_invalid_colors_with_defaults() {
+        let appearance = Appearance {
+            claude_color: "not-a-color".into(),
+            codex_color: "#12345".into(),
+            agy_color: "#GGGGGG".into(),
+            warn_color: "".into(),
+            ..Appearance::default()
+        };
+        let cfg = Config { appearance, ..Config::default() }.sanitized();
+        assert_eq!(cfg.appearance, Appearance::default());
+    }
+
+    #[test]
+    fn sanitize_keeps_valid_colors() {
+        let appearance = Appearance {
+            claude_color: "#00FF00".into(),
+            codex_color: "123456".into(),
+            ..Appearance::default()
+        };
+        let cfg = Config { appearance: appearance.clone(), ..Config::default() }.sanitized();
+        assert_eq!(cfg.appearance, appearance);
+    }
+
+    #[test]
+    fn path_is_usage_meter_config_toml() {
+        let p = path();
+        assert!(p.ends_with(Path::new("usage-meter").join("config.toml")), "{}", p.display());
+    }
+
+    #[test]
+    fn default_file_parses_back_to_default_config() {
+        let parsed: Config = toml::from_str(DEFAULT_CONFIG_TOML).expect("default file must parse");
+        assert_eq!(parsed, Config::default());
+    }
+
+    #[test]
+    fn load_or_create_writes_default_file_when_missing() {
+        let tmp = TempDir::new("create");
+        let file = tmp.0.join("nested").join("config.toml");
+        assert_eq!(load_or_create_at(&file), Config::default());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), DEFAULT_CONFIG_TOML);
+    }
+
+    #[test]
+    fn load_or_create_reads_and_sanitizes_existing_file() {
+        let tmp = TempDir::new("existing");
+        let file = tmp.file();
+        std::fs::write(&file, "refresh_secs = 1\n[appearance]\nscale = 3.0\n").unwrap();
+        let cfg = load_or_create_at(&file);
+        assert_eq!(cfg.refresh_secs, 30);
+        assert_eq!(cfg.appearance.scale, 1.5);
+        assert_eq!(cfg.services, Config::default().services);
+        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 3, "file must not be rewritten");
+    }
+
+    #[test]
+    fn load_or_create_falls_back_to_defaults_on_parse_error_without_overwriting() {
+        let tmp = TempDir::new("broken");
+        let file = tmp.file();
+        let broken = "refresh_secs = \"soon\"\n";
+        std::fs::write(&file, broken).unwrap();
+        assert_eq!(load_or_create_at(&file), Config::default());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+    }
+
+    #[test]
+    fn debounce_coalesces_bursts_into_one_call_per_burst() {
+        let (tx, rx) = mpsc::channel::<()>();
+        let producer = std::thread::spawn(move || {
+            for _ in 0..3 {
+                tx.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(400));
+            tx.send(()).unwrap();
+        });
+        let mut calls = 0;
+        debounce(&rx, Duration::from_millis(150), || calls += 1);
+        producer.join().unwrap();
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn watch_sends_reloaded_config_after_file_change() {
+        let tmp = TempDir::new("watch");
+        let file = tmp.file();
+        std::fs::write(&file, DEFAULT_CONFIG_TOML).unwrap();
+        let (tx, rx) = mpsc::channel::<Config>();
+        let watcher = watch_file(file.clone(), tx).expect("start watcher");
+
+        std::fs::write(&file, "refresh_secs = 90\n").unwrap();
+        let cfg = rx.recv_timeout(Duration::from_secs(10)).expect("reloaded config");
+        assert_eq!(cfg.refresh_secs, 90);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "refresh_secs = 90\n", "watcher must not re-create the file");
+
+        drop(watcher);
+    }
 }
