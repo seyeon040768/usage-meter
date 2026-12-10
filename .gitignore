@@ -1,2 +1,4 @@
 /target
 /target-wt
+/dist
+__pycache__/

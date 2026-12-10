@@ -32,6 +32,28 @@ fn main() {
         )
         .init();
 
+    // `usage-meter.exe --set-autostart on|off`: used by the installer. Writes the config file
+    // (the source of truth, see below) and the Run key for this exe, then exits without a UI.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, value] = args.as_slice()
+        && flag == "--set-autostart"
+    {
+        let on = match value.as_str() {
+            "on" => true,
+            "off" => false,
+            other => {
+                tracing::error!("--set-autostart expects on|off, got {other:?}");
+                std::process::exit(2);
+            }
+        };
+        let result = config::set_autostart(on).and_then(|()| platform::autostart::set_enabled(on));
+        if let Err(e) = result {
+            tracing::error!("--set-autostart {value}: {e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     // Sharp rendering at >100% scaling; gpui does not opt in by itself. Must precede any window.
     // SAFETY: plain Win32 call with a constant argument; failure only means we stay DPI-unaware.
     unsafe {
