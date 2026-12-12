@@ -106,6 +106,15 @@ Open it from the tray (**설정…**) or the Start menu (**Usage Meter Settings*
 > The agy model list comes from the last agy usage response cached in `%APPDATA%\usage-meter\agy-cache.json`.
 > If agy has never been fetched successfully, type the model name yourself.
 
+#### Usage analysis tab
+
+The settings app has a second tab, **사용량 분석** (usage analysis). It reads the local session logs of
+Claude Code (`~/.claude/projects`) and Codex (`~/.codex/sessions`) and shows tokens per day, per model, per
+project and per session, with an estimated API-rate cost. The scan runs only when this tab is opened or
+**새로고침** is pressed; the widget itself never reads these logs. Results are cached in
+`%APPDATA%\usage-meter\analytics-cache.json`, so later scans re-read only changed files. The costs are estimates
+at API prices, not subscription charges, and agy is not included.
+
 ### Config file
 
 Location: `%APPDATA%\usage-meter\config.toml`. On first run a default file is created with a comment for every key.
@@ -198,6 +207,7 @@ usage-meter/
 │  ├─ ui/                Bars and tooltip rendering (gpui)
 │  └─ tray.rs            Tray icon and menu
 ├─ crates/core/          Shared config and model (usage-meter-core)
+├─ crates/analytics/     Session-log token analysis for the settings app (usage-meter-analytics)
 ├─ crates/settings/      Settings app (usage-meter-settings.exe, gpui-kit)
 ├─ installer/            Inno Setup script
 ├─ scripts/              Installer build, icon generation

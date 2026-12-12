@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod analytics_view;
 mod model;
 mod settings_view;
 mod single_instance;
@@ -33,8 +34,8 @@ fn main() {
                     title: Some(WINDOW_TITLE.into()),
                     ..Default::default()
                 }),
-                window_bounds: Some(WindowBounds::centered(None, size(px(560.), px(680.)), cx)),
-                window_min_size: Some(size(px(480.), px(420.))),
+                window_bounds: Some(WindowBounds::centered(None, size(px(920.), px(680.)), cx)),
+                window_min_size: Some(size(px(560.), px(420.))),
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |window, cx| {

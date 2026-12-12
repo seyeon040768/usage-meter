@@ -17,11 +17,13 @@ use gpui_kit::component::{
     select::{Select, SelectEvent, SelectState},
     separator::Separator,
     switch::Switch,
+    tab::{Tab, TabBar},
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use usage_meter_core::config::{self, Config, ThemeMode, parse_hex_color};
 
+use crate::analytics_view::AnalyticsView;
 use crate::model::{AgyQuotas, ModelChoice, ServiceList, format_number, hex_from_channels};
 
 const SAVED_NOTICE: Duration = Duration::from_secs(3);
@@ -223,6 +225,18 @@ enum Notice {
     Failed(SharedString),
 }
 
+/// The tabs of the window. Their order matches the tab bar.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Settings,
+    Analytics,
+}
+
+impl Page {
+    const ALL: [(Page, &'static str); 2] =
+        [(Page::Settings, "설정"), (Page::Analytics, "사용량 분석")];
+}
+
 pub struct SettingsView {
     saved: Config,
     working: Config,
@@ -234,6 +248,8 @@ pub struct SettingsView {
     agy: Vec<AgyControl>,
     notice: Notice,
     notice_timer: Option<Task<()>>,
+    page: Page,
+    analytics: Entity<AnalyticsView>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -350,6 +366,8 @@ impl SettingsView {
             agy,
             notice: Notice::None,
             notice_timer: None,
+            page: Page::Settings,
+            analytics: cx.new(|_| AnalyticsView::new()),
             _subscriptions: subscriptions,
         };
         this.sync_controls(window, cx);
@@ -489,6 +507,16 @@ impl SettingsView {
                 cx.notify();
             });
         }));
+    }
+
+    /// Switching to the analytics tab starts its one scan, if it has not run yet.
+    fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        if page == Page::Analytics {
+            self.analytics
+                .update(cx, |view, cx| view.ensure_scanned(cx));
+        }
+        cx.notify();
     }
 
     fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -784,6 +812,36 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        let selected = Page::ALL
+            .iter()
+            .position(|(page, _)| *page == self.page)
+            .unwrap_or(0);
+        let tabs = TabBar::new("pages")
+            .underline()
+            .selected_index(selected)
+            .on_click(move |index: &usize, _, cx| {
+                let page = Page::ALL[*index].0;
+                view.update(cx, |this, cx| this.set_page(page, cx));
+            })
+            .children(Page::ALL.map(|(_, label)| Tab::new().label(label)));
+        let page = match self.page {
+            Page::Settings => self.settings_page(cx).into_any_element(),
+            Page::Analytics => self.analytics.clone().into_any_element(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(div().px_4().pt_2().flex_shrink_0().child(tabs))
+            .child(page)
+    }
+}
+
+impl SettingsView {
+    fn settings_page(&self, cx: &mut Context<Self>) -> Div {
         let form = div()
             .flex()
             .flex_col()
@@ -799,11 +857,10 @@ impl Render for SettingsView {
             .child(Separator::horizontal())
             .child(self.agy_section(cx));
         div()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
-            .size_full()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
             .child(
                 div()
                     .flex_1()

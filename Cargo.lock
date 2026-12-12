@@ -7855,6 +7855,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "usage-meter-analytics"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs 7.0.0",
+ "jiff 1.1.1",
+ "serde",
+ "serde_json",
+ "usage-meter-core",
+]
+
+[[package]]
 name = "usage-meter-core"
 version = "0.1.0"
 dependencies = [
@@ -7876,6 +7888,7 @@ dependencies = [
  "gpui-kit",
  "serde",
  "serde_json",
+ "usage-meter-analytics",
  "usage-meter-core",
  "windows 0.101.0",
 ]

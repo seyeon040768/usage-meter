@@ -6,6 +6,7 @@ description = "Settings window for the usage-meter taskbar widget"
 
 [dependencies]
 usage-meter-core = { path = "../core" }
+usage-meter-analytics = { path = "../analytics" }
 gpui-kit = { version = "0.13", default-features = false, features = ["gpui-pre", "component", "assets"] }
 anyhow = "1"
 dirs = "7"

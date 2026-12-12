@@ -34,6 +34,19 @@ Redacted sample responses: `tests/fixtures/`.
   Persist the last good agy snapshot to `%APPDATA%\usage-meter\agy-cache.json` so it survives restarts.
 - Local language-server (`~/.gemini/antigravity/daemon/hub_*.json`) exists only while the IDE runs — not used.
 
+## Local session logs (usage analysis tab only)
+Read only when the settings window's "사용량 분석" tab is opened or "새로고침" is pressed. Never by the widget.
+Cache: `%APPDATA%\usage-meter\analytics-cache.json` (per-file records; a file is re-read only if size or mtime changed).
+- Claude: `~/.claude/projects/**/*.jsonl`. `type == "assistant"` lines, `message.usage` (`input_tokens`, `output_tokens`,
+  `cache_read_input_tokens`, `cache_creation_input_tokens`), `message.model`, `message.id`, `sessionId`, `cwd`, `timestamp`.
+  A streamed call is logged once per chunk → deduplicated by `message.id`, keeping the copy with the most output tokens.
+- Codex: `~/.codex/sessions/**/rollout-*.jsonl`. `session_meta` (id, cwd), `turn_context` (model),
+  `event_msg` / `token_count` `info.last_token_usage`. `input_tokens` includes `cached_input_tokens` → subtracted.
+  Events whose `total_token_usage.total_tokens` repeats are not new calls.
+- Not used: agy (no plain-text token log; SQLite/protobuf under `~/.gemini/antigravity`).
+- Prices are estimates at API rates (`crates/analytics/src/pricing.rs`); cache-write price assumed 1.25× input.
+- Verified against a Python re-implementation on the same snapshot: per-message Claude dedupe identical; Codex totals identical.
+
 ## Display mapping
 | Service | top bar (5h) | bottom bar (1w) |
 |---|---|---|
