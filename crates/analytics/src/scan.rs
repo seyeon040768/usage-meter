@@ -12,7 +12,7 @@ use crate::parse::{self, Parsed};
 use crate::record::Record;
 
 /// Bump when the parser or the record layout changes; a mismatched cache is discarded.
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 const MAX_DEPTH: usize = 6;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

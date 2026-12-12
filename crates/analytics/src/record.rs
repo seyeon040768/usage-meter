@@ -3,8 +3,13 @@
 use serde::{Deserialize, Serialize};
 use usage_meter_core::model::{ServiceId, UnixSecs};
 
+use crate::classify::Intent;
+
 /// Project name used when a log does not say which directory the session ran in.
 pub const UNKNOWN_PROJECT: &str = "(알 수 없음)";
+
+/// Longest command or path kept from a tool call. Longer text is cut, never stored whole.
+pub const MAX_DETAIL_CHARS: usize = 80;
 
 /// Token counts. `input` excludes cache reads so the four fields do not overlap.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +37,18 @@ impl Counts {
     }
 }
 
+/// One tool call made in a turn. Only a short summary is kept: no tool input or output text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolUse {
+    /// Provider call id. Streamed chunks of one response may repeat it, so it is used to merge.
+    pub id: String,
+    pub name: String,
+    /// Command, file path or pattern, cut to `MAX_DETAIL_CHARS`. Empty when none applies.
+    pub detail: String,
+    /// The tool reported an error for this call.
+    pub failed: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     pub service: ServiceId,
@@ -42,6 +59,11 @@ pub struct Record {
     pub project: String,
     pub session: String,
     pub counts: Counts,
+    /// Index of the user prompt this call belongs to within its session; 0 = before any prompt.
+    pub turn: u32,
+    /// What the turn's user prompt asked for, from its keywords. The prompt text is not stored.
+    pub intent: Intent,
+    pub tools: Vec<ToolUse>,
 }
 
 /// Keeps one record per `(service, key)`. When a call was logged several times (streaming
@@ -59,4 +81,10 @@ pub fn dedupe<'a>(records: impl IntoIterator<Item = &'a Record>) -> Vec<&'a Reco
             .or_insert(record);
     }
     best.into_values().collect()
+}
+
+/// Cuts a string to `MAX_DETAIL_CHARS` characters on a character boundary.
+pub fn detail_text(text: &str) -> String {
+    let trimmed = text.trim();
+    trimmed.chars().take(MAX_DETAIL_CHARS).collect()
 }

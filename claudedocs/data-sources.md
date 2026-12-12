@@ -43,9 +43,31 @@ Cache: `%APPDATA%\usage-meter\analytics-cache.json` (per-file records; a file is
 - Codex: `~/.codex/sessions/**/rollout-*.jsonl`. `session_meta` (id, cwd), `turn_context` (model),
   `event_msg` / `token_count` `info.last_token_usage`. `input_tokens` includes `cached_input_tokens` → subtracted.
   Events whose `total_token_usage.total_tokens` repeats are not new calls.
+- Turns: `response_item` `message` with `role: "user"` starts a turn; text starting with `<` or `# AGENTS.md` is
+  injected context and is skipped.
+- Tools: `response_item` `function_call` (name, namespace, `arguments`) and `custom_tool_call` (name, `input`).
+  They are attached to the next `token_count` record. These logs do not report failures, so no Codex call is marked failed.
+- Turns: a `user` line with text (not `isMeta`, not a tool result) starts a new turn; its text is classified
+  by keywords and only the resulting intent is kept.
+- Tools: `assistant.message.content[]` `tool_use` blocks (`name`, and the first of `command`, `file_path`, `path`,
+  `pattern`, `url`, cut to 80 chars). A `user` `tool_result` with `is_error: true` marks its call failed.
+  Tool calls are counted once per call id, so a call logged in several streamed chunks is not counted twice.
 - Not used: agy (no plain-text token log; SQLite/protobuf under `~/.gemini/antigravity`).
 - Prices are estimates at API rates (`crates/analytics/src/pricing.rs`); cache-write price assumed 1.25× input.
 - Verified against a Python re-implementation on the same snapshot: per-message Claude dedupe identical; Codex totals identical.
+
+## Analysis rules (pure functions, `crates/analytics`)
+- Activity (`classify.rs`): prompt keywords first (English whole words, Korean substrings), then the tools.
+  Debugging keywords win; edits pick refactor/feature/testing/coding; shell commands containing `test`, `git `,
+  `build`/`deploy` pick those; no tools → conversation; read-only tools → exploration.
+- One-shot: a turn that edited files, had no failed tool call and did not edit the same file twice.
+- Periods (`period.rs`): calendar presets start at local midnight; a day count is exact. The comparison window is
+  the same length immediately before the period.
+- Suggestions (`optimize.rs`): thresholds are constants at the top of the file. The premium-model saving is the
+  cost difference against `claude-sonnet-5-5` for the same tokens, only for Opus and Fable calls in exploration,
+  git, conversation and build turns.
+- Money (`money.rs`): USD estimates × `usd_rate` from `[analytics]`. Export (`export.rs`) writes CSV or JSON;
+  text cells that start with `= + - @` get a leading `'` so spreadsheets do not run them as formulas.
 
 ## Display mapping
 | Service | top bar (5h) | bottom bar (1w) |

@@ -26,6 +26,42 @@ pub struct Config {
     pub agy: AgyConfig,
     /// Start with Windows (HKCU Run key).
     pub autostart: bool,
+    pub analytics: AnalyticsConfig,
+}
+
+/// Currency for the estimated costs of the usage analysis tab and its exports.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnalyticsConfig {
+    /// ISO 4217 code such as "USD", "KRW" or "EUR". Anything else falls back to "USD".
+    pub currency: String,
+    /// Units of `currency` per US dollar. Typed in by hand; no rate is fetched.
+    pub usd_rate: f64,
+}
+
+impl Default for AnalyticsConfig {
+    fn default() -> Self {
+        Self {
+            currency: "USD".into(),
+            usd_rate: 1.0,
+        }
+    }
+}
+
+impl AnalyticsConfig {
+    /// Keeps a 3-letter uppercase code and a positive finite rate; repairs anything else.
+    fn sanitized(mut self) -> Self {
+        let defaults = AnalyticsConfig::default();
+        let code_ok =
+            self.currency.len() == 3 && self.currency.bytes().all(|b| b.is_ascii_uppercase());
+        if !code_ok {
+            self.currency = defaults.currency;
+        }
+        if !(self.usd_rate.is_finite() && self.usd_rate > 0.0) {
+            self.usd_rate = defaults.usd_rate;
+        }
+        self
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,6 +117,7 @@ impl Default for Config {
             placement: Placement::default(),
             agy: AgyConfig::default(),
             autostart: false,
+            analytics: AnalyticsConfig::default(),
         }
     }
 }
@@ -200,6 +237,13 @@ model = {model}
 
 # 아래쪽 "1w" 막대에 쓸 모델 이름. 비워 두면 "pro" 계열 모델을 쓰고, "none"이면 '—'로 표시합니다.
 week_model = {week_model}
+
+[analytics]
+# 사용량 분석 탭과 내보내기에서 추정 비용을 표시할 통화 코드(ISO 4217, 예: "USD", "KRW", "EUR"). 기본 "USD".
+currency = {analytics_currency}
+
+# 1달러당 해당 통화 금액. 환율은 자동으로 가져오지 않으니 직접 입력합니다. 기본 1.0.
+usd_rate = {analytics_rate}
 "##,
         refresh_secs = config.refresh_secs,
         warn_threshold = float(config.warn_threshold),
@@ -215,11 +259,19 @@ week_model = {week_model}
         hide_on_fullscreen = config.placement.hide_on_fullscreen,
         model = q(&config.agy.model),
         week_model = q(&config.agy.week_model),
+        analytics_currency = q(&config.analytics.currency),
+        analytics_rate = float64(config.analytics.usd_rate),
     )
 }
 
 /// TOML float literal that always has a decimal point (`10.0`, `9.5`).
 fn float(v: f32) -> String {
+    let s = format!("{v}");
+    if s.contains(['.', 'e', 'E']) || !v.is_finite() { s } else { format!("{s}.0") }
+}
+
+/// `float` for an `f64` value, so that rates keep their full precision.
+fn float64(v: f64) -> String {
     let s = format!("{v}");
     if s.contains(['.', 'e', 'E']) || !v.is_finite() { s } else { format!("{s}.0") }
 }
@@ -253,6 +305,7 @@ impl Config {
         };
         self.services = dedup_services(self.services);
         self.appearance = self.appearance.sanitized();
+        self.analytics = self.analytics.sanitized();
         self
     }
 }
@@ -541,6 +594,36 @@ mod tests {
         };
         let cfg = Config { appearance: appearance.clone(), ..Config::default() }.sanitized();
         assert_eq!(cfg.appearance, appearance);
+    }
+
+    #[test]
+    fn sanitize_repairs_analytics_currency_and_rate() {
+        let bad = AnalyticsConfig {
+            currency: "krw".into(),
+            usd_rate: -2.0,
+        };
+        let cfg = Config { analytics: bad, ..Config::default() }.sanitized();
+        assert_eq!(cfg.analytics, AnalyticsConfig::default());
+
+        let good = AnalyticsConfig {
+            currency: "KRW".into(),
+            usd_rate: 1380.5,
+        };
+        let cfg = Config { analytics: good.clone(), ..Config::default() }.sanitized();
+        assert_eq!(cfg.analytics, good);
+    }
+
+    #[test]
+    fn analytics_section_round_trips_through_render() {
+        let config = Config {
+            analytics: AnalyticsConfig {
+                currency: "KRW".into(),
+                usd_rate: 1380.5,
+            },
+            ..Config::default()
+        };
+        let parsed: Config = toml::from_str(&render(&config)).unwrap();
+        assert_eq!(parsed.analytics, config.analytics);
     }
 
     #[test]

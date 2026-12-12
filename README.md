@@ -109,11 +109,27 @@ Open it from the tray (**설정…**) or the Start menu (**Usage Meter Settings*
 #### Usage analysis tab
 
 The settings app has a second tab, **사용량 분석** (usage analysis). It reads the local session logs of
-Claude Code (`~/.claude/projects`) and Codex (`~/.codex/sessions`) and shows tokens per day, per model, per
-project and per session, with an estimated API-rate cost. The scan runs only when this tab is opened or
-**새로고침** is pressed; the widget itself never reads these logs. Results are cached in
-`%APPDATA%\usage-meter\analytics-cache.json`, so later scans re-read only changed files. The costs are estimates
-at API prices, not subscription charges, and agy is not included.
+Claude Code (`~/.claude/projects`) and Codex (`~/.codex/sessions`) and shows:
+
+- **Overview**: tokens and estimated cost for the chosen period, compared with the period of the same length before it;
+  daily totals, time-of-day and weekday distribution, and projects.
+- **Activity**: each turn is labelled as debugging, feature work, testing, git, exploration, and so on, from the
+  prompt's keywords and the tools it used. The one-shot share is the part of edited turns that finished without a
+  failed tool call or a repeated edit to the same file.
+- **Tools**: tool calls, MCP servers and shell commands (first word), with failure counts.
+- **Models**: side-by-side cost, cache hit rate and one-shot share per model.
+- **Suggestions**: patterns that look like waste (repeated reads of one file, low cache hits, the most expensive
+  models on simple turns, failure loops, very large contexts). Only the premium-model rule states a saving in money.
+- **Sessions**: the most recent sessions.
+
+Periods are Today, This week, This month, 7/30/90 days, and All time. **CSV export** and **JSON export** write the
+current view to the Downloads folder.
+
+The scan runs only when this tab is opened or **새로고침** is pressed; the widget itself never reads these logs.
+Results are cached in `%APPDATA%\usage-meter\analytics-cache.json`, so later scans re-read only changed files.
+Costs are estimates at API prices, not subscription charges. Classification and suggestions are heuristics.
+agy is not included. Set the display currency and the rate you type in under `[analytics]` in `config.toml`
+(`currency = "KRW"`, `usd_rate = 1380.0`); no exchange rate is fetched.
 
 ### Config file
 
