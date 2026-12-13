@@ -1,0 +1,36 @@
+{
+ "models": {
+  "claude-opus-5-5-low": {
+   "displayName": "Claude Opus 5.5 (Low)",
+   "quotaInfo": {
+    "remainingFraction": 1,
+    "resetTime": "2026-12-10T23:24:19Z"
+   }
+  },
+  "gemini-3.8-flash-tiered": {
+   "displayName": null,
+   "quotaInfo": {
+    "remainingFraction": 0.028351566,
+    "resetTime": "2026-12-13T15:05:31Z"
+   }
+  },
+  "tab_flash_lite_preview": {
+   "displayName": null,
+   "quotaInfo": {
+    "remainingFraction": 1
+   }
+  }
+ },
+ "defaultAgentModelId": "claude-opus-5-5-low",
+ "tieredModelIds": {
+  "flashLite": [
+   "gemini-3.5-flash-lite"
+  ],
+  "flash": [
+   "gemini-3.8-flash-tiered"
+  ],
+  "pro": [
+   "gemini-3.8-flash-tiered"
+  ]
+ }
+}

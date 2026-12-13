@@ -10,6 +10,7 @@ use crate::model::{ServiceId, UsageSnapshot};
 pub mod agy;
 pub mod claude;
 pub mod codex;
+mod credman;
 mod http;
 #[cfg(test)]
 mod smoke;

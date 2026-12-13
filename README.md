@@ -58,7 +58,7 @@ Usage Meter only **reads** the credentials each CLI has already stored. Sign in 
 |---|---|
 | Claude | Signed-in Claude Code (`%USERPROFILE%\.claude\.credentials.json`) |
 | Codex | Signed-in Codex CLI (`%USERPROFILE%\.codex\auth.json`) |
-| agy | Antigravity CLI installed and signed in (Usage Meter runs `agy usage --json`) |
+| agy | Signed-in Antigravity CLI (Windows Credential Manager, target `gemini:antigravity`) |
 
 Services you don't use can be turned off in the settings.
 
@@ -75,10 +75,10 @@ while Codex (45% / 76%) and agy's 5h window (100%) are in their normal colors.
 | Normal | Bar in the service color plus the remaining percentage |
 | Low | Remaining below `warn_threshold`: bar and number in the warning color (red by default) |
 | Stale | Latest fetch failed, last known value shown with a dimmed icon |
-| No data | `—` |
+| No data | `—` (for example agy with `week_model = "none"`) |
 
-- Top bar (5h): Claude `five_hour`, Codex's 18000-second window, agy's 5h window of `agy.group`.
-- Bottom bar (1w): Claude `seven_day`, Codex's 604800-second window, agy's weekly window of `agy.group`.
+- Top bar (5h): Claude `five_hour`, Codex's 18000-second window, agy's `agy.model` quota.
+- Bottom bar (1w): Claude `seven_day`, Codex's 604800-second window, agy's `agy.week_model` quota.
 - A window whose reset time has passed counts as 100%.
 
 ### Tray menu
@@ -103,7 +103,8 @@ Open it from the tray (**설정…**) or the Start menu (**Usage Meter Settings*
 <img src="docs/images/settings.png" alt="Usage Meter settings app" width="562">
 
 > [!NOTE]
-> agy's quota comes from `agy usage --json`, which takes about 5–6 seconds per call. Usage Meter runs it on every refresh.
+> The agy model list comes from the last agy usage response cached in `%APPDATA%\usage-meter\agy-cache.json`.
+> If agy has never been fetched successfully, type the model name yourself.
 
 #### Usage analysis tab
 
@@ -175,14 +176,15 @@ Changing `refresh_secs`, `services` or `[agy]` triggers an immediate refresh.
 
 | Key | Default | Description |
 |---|---|---|
-| `group` | `"claude-gpt"` | Quota group for both bars: `"claude-gpt"` (Claude and GPT models) or `"gemini"` (Gemini models). Each group has its own 5h and weekly limits. |
+| `model` | `""` | Model for the top (5h) bar. Empty uses the server's default agent model. |
+| `week_model` | `""` | Model for the bottom (1w) bar. Empty picks a "pro" model; `"none"` shows `—`. |
 
 </details>
 
 ## Data sources
 
 > [!WARNING]
-> Claude and Codex use **unofficial, undocumented endpoints**. They can change or stop working without notice.
+> All endpoints below are **unofficial, undocumented endpoints**. They can change or stop working without notice.
 
 Credentials are read only. Tokens are never logged and never written to another app's credential store.
 
@@ -190,7 +192,11 @@ Credentials are read only. Tokens are never logged and never written to another 
 |---|---|---|---|
 | Claude | `.claude\.credentials.json` (`claudeAiOauth.accessToken`) | `api.anthropic.com/api/oauth/usage` | Shows an error; on 401, "Claude Code 로그인 필요" (sign-in required). |
 | Codex | `.codex\auth.json` (`tokens.access_token`, `tokens.account_id`) | `chatgpt.com/backend-api/wham/usage` | Reads the newest rollout log in `.codex\sessions\` and marks it stale. |
-| agy | None: runs the official `agy usage --json` command | — | Shows the last good value from `agy-cache.json`, dimmed. |
+| agy | Credential Manager `gemini:antigravity` | `daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels` | Shows the last good value from `agy-cache.json`, dimmed. |
+
+> [!NOTE]
+> The agy access token lives for about an hour and is **refreshed only while agy is running**. Usage Meter never refreshes it,
+> so if agy looks dimmed, run agy once.
 
 ## Troubleshooting
 
@@ -201,7 +207,7 @@ Credentials are read only. Tokens are never logged and never written to another 
 | Config changes have no effect | Make sure you are editing the file opened by the tray's **설정 파일 열기**. A TOML syntax error is ignored until you fix it, then it applies automatically. |
 | Claude shows "로그인 필요" | Run Claude Code once to refresh its token. |
 | Codex is stale | Run the Codex CLI to refresh its session. |
-| agy is dimmed | agy could not be run or answered. Check that `agy` is on PATH and signed in, then refresh. |
+| agy is dimmed | That's the cached value. Run agy and it updates. |
 | A second launch exits immediately | Single-instance guard. Quit the running instance from the tray first. |
 | Deleted config file is not recreated | It is not recreated while running; the next launch writes a fresh default. |
 
