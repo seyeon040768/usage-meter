@@ -9,6 +9,8 @@ Redacted sample responses: `tests/fixtures/`.
   headers: `Authorization: Bearer <t>`, `anthropic-beta: oauth-2025-04-20`, `User-Agent: usage-meter/<ver>`
 - `five_hour.utilization` / `seven_day.utilization` = **used %** (0-100). `resets_at` RFC 3339.
 - Expired token → 401: report Error "Claude Code 로그인 필요" (Claude Code refreshes it itself when used).
+- Rate limited → 429 (no `Retry-After`). Polling every 60 s keeps it limited, so after a 429 the provider skips
+  requests for 2 min, doubling per further 429 up to 30 min; a success resets it. The bar shows the last values dimmed.
 
 ## Codex
 - Token: `%USERPROFILE%\.codex\auth.json` → `tokens.access_token`, `tokens.account_id`.

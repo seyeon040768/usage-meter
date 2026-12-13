@@ -6,12 +6,47 @@ use crate::config::Config;
 use crate::model::{FetchStatus, ServiceId, UsageSnapshot, UsageWindow, now_unix, parse_rfc3339};
 use serde::Deserialize;
 use std::path::Path;
+use std::sync::Mutex;
 
 const URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const LOGIN_REQUIRED: &str = "Claude Code 로그인 필요";
+/// First wait after a 429; it doubles on each further 429 up to `MAX_BACKOFF_SECS`.
+const MIN_BACKOFF_SECS: i64 = 120;
+const MAX_BACKOFF_SECS: i64 = 30 * 60;
 
 #[derive(Default)]
-pub struct ClaudeProvider {}
+pub struct ClaudeProvider {
+    backoff: Mutex<Backoff>,
+}
+
+/// The usage endpoint rate-limits (429) hard; asking again every refresh keeps it limited.
+/// After a 429 we skip requests until `until`, doubling the wait on each further 429.
+#[derive(Default)]
+struct Backoff {
+    until: i64,
+    strikes: u32,
+}
+
+impl Backoff {
+    fn waiting(&self, now: i64) -> bool {
+        now < self.until
+    }
+
+    fn record(&mut self, result: &Result<Windows, String>, rate_limited: bool, now: i64) {
+        if rate_limited {
+            let wait = (MIN_BACKOFF_SECS << self.strikes.min(10)).min(MAX_BACKOFF_SECS);
+            self.strikes += 1;
+            self.until = now + wait;
+        } else if result.is_ok() {
+            *self = Self::default();
+        }
+    }
+
+    fn reason(&self, now: i64) -> String {
+        let minutes = (self.until - now + 59) / 60;
+        format!("요청 제한, {minutes}분 후 재시도")
+    }
+}
 
 impl Provider for ClaudeProvider {
     fn id(&self) -> ServiceId {
@@ -19,7 +54,15 @@ impl Provider for ClaudeProvider {
     }
 
     fn fetch(&self, _config: &Config) -> UsageSnapshot {
-        match fetch_windows() {
+        let now = now_unix();
+        let mut backoff = self.backoff.lock().unwrap_or_else(|e| e.into_inner());
+        if backoff.waiting(now) {
+            return UsageSnapshot::error(self.id(), backoff.reason(now));
+        }
+        let (result, rate_limited) = fetch_windows();
+        backoff.record(&result, rate_limited, now);
+        let result = if rate_limited { Err(backoff.reason(now)) } else { result };
+        match result {
             Ok((five_hour, week)) => UsageSnapshot {
                 service: self.id(),
                 five_hour,
@@ -34,12 +77,17 @@ impl Provider for ClaudeProvider {
 
 type Windows = (Option<UsageWindow>, Option<UsageWindow>);
 
-fn fetch_windows() -> Result<Windows, String> {
-    let token = dirs::home_dir()
+/// The windows or an error reason, and whether the endpoint answered 429.
+fn fetch_windows() -> (Result<Windows, String>, bool) {
+    let Some(token) = dirs::home_dir()
         .and_then(|home| load_token(&home.join(".claude").join(".credentials.json")))
-        .ok_or(LOGIN_REQUIRED)?;
-    let body = request(&token).map_err(|e| error_reason(&e))?;
-    parse_usage(&body).ok_or_else(|| "응답 형식 오류".into())
+    else {
+        return (Err(LOGIN_REQUIRED.into()), false);
+    };
+    match request(&token) {
+        Ok(body) => (parse_usage(&body).ok_or_else(|| "응답 형식 오류".into()), false),
+        Err(e) => (Err(error_reason(&e)), matches!(e, HttpError::Status(429))),
+    }
 }
 
 fn load_token(path: &Path) -> Option<String> {
@@ -140,6 +188,32 @@ mod tests {
         assert_eq!(parse_usage("<html>"), None);
         assert_eq!(parse_usage(""), None);
         assert_eq!(parse_usage("[1,2]"), None);
+    }
+
+    #[test]
+    fn rate_limit_backs_off_and_doubles() {
+        let mut b = Backoff::default();
+        let limited = Err("HTTP 429".to_string());
+        b.record(&limited, true, 1000);
+        assert!(b.waiting(1000 + MIN_BACKOFF_SECS - 1));
+        assert!(!b.waiting(1000 + MIN_BACKOFF_SECS));
+        assert_eq!(b.reason(1000), "요청 제한, 2분 후 재시도");
+        b.record(&limited, true, 2000);
+        assert_eq!(b.until, 2000 + 2 * MIN_BACKOFF_SECS);
+        for _ in 0..20 {
+            b.record(&limited, true, 3000);
+        }
+        assert_eq!(b.until, 3000 + MAX_BACKOFF_SECS);
+    }
+
+    #[test]
+    fn success_clears_backoff_but_other_errors_keep_it() {
+        let mut b = Backoff::default();
+        b.record(&Err("HTTP 429".into()), true, 0);
+        b.record(&Err("네트워크 오류".into()), false, 500);
+        assert_eq!(b.strikes, 1);
+        b.record(&Ok((None, None)), false, 500);
+        assert_eq!((b.until, b.strikes), (0, 0));
     }
 
     #[test]
