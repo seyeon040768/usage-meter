@@ -52,7 +52,6 @@ fn tiles(view: &AnalyticsView, cx: &App) -> Div {
             previous.and_then(|p| change_text(report.cost_usd, p.cost_usd)),
             cx,
         ),
-        tile("세션", report.session_count.to_string(), None, cx),
     ];
     let mut grid = div().flex().flex_wrap().gap_3();
     for item in items {
