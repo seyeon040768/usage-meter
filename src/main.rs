@@ -14,9 +14,8 @@ use gpui::{
     WindowOptions, point, prelude::*, px,
 };
 use gpui_platform::application;
-use model::{ServiceId, now_unix};
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use model::{UsageSnapshot, now_unix};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -129,11 +128,8 @@ struct AppState {
     config_rx: mpsc::Receiver<Config>,
     _watcher: Option<notify::RecommendedWatcher>,
     tray: Option<tray::Tray>,
-    /// Services whose fetch is running. Each service is fetched on its own, so a slow one
-    /// (agy takes about 5 s) never delays the others.
-    fetch_in_flight: Rc<RefCell<HashSet<ServiceId>>>,
-    /// When each service is next due, in Unix seconds. No entry means due now.
-    next_fetch_at: HashMap<ServiceId, i64>,
+    fetch_in_flight: Rc<Cell<bool>>,
+    next_fetch_at: i64,
     dark: bool,
     /// Last size applied when there is no overlay (it resizes the window itself).
     size: gpui::Size<gpui::Pixels>,
@@ -162,8 +158,8 @@ impl AppState {
             config_rx,
             _watcher: watcher,
             tray,
-            fetch_in_flight: Rc::new(RefCell::new(HashSet::new())),
-            next_fetch_at: HashMap::new(),
+            fetch_in_flight: Rc::new(Cell::new(false)),
+            next_fetch_at: 0,
             dark,
         }
     }
@@ -181,7 +177,7 @@ impl AppState {
             for action in tray.poll() {
                 match action {
                     tray::Action::OpenSettings => open_settings_app(),
-                    tray::Action::Refresh => self.next_fetch_at.clear(),
+                    tray::Action::Refresh => self.next_fetch_at = 0,
                     tray::Action::OpenConfig => open_config_file(),
                     tray::Action::ToggleAutostart(on) => {
                         // The config file is the source of truth; the reload it triggers is a no-op.
@@ -200,8 +196,8 @@ impl AppState {
 
         if let Some(cfg) = self.config_rx.try_iter().last() {
             tracing::info!("config reloaded");
-            if cfg.refresh != self.config.refresh || cfg.agy != self.config.agy || cfg.services != self.config.services {
-                self.next_fetch_at.clear();
+            if cfg.refresh_secs != self.config.refresh_secs || cfg.agy != self.config.agy || cfg.services != self.config.services {
+                self.next_fetch_at = 0;
             }
             if cfg.autostart != self.config.autostart {
                 if let Err(e) = platform::autostart::set_enabled(cfg.autostart) {
@@ -238,38 +234,37 @@ impl AppState {
         self.size = size;
 
         let now = now_unix();
-        for index in 0..self.providers.len() {
-            let id = self.providers[index].id();
-            let due = self.next_fetch_at.get(&id).copied().unwrap_or(0);
-            if !self.config.services.contains(&id)
-                || self.fetch_in_flight.borrow().contains(&id)
-                || now < due
-            {
-                continue;
-            }
-            self.next_fetch_at
-                .insert(id, now + self.config.refresh.secs(id) as i64);
-            self.start_fetch(cx, index);
+        if !self.fetch_in_flight.get() && now >= self.next_fetch_at {
+            self.next_fetch_at = now + self.config.refresh_secs as i64;
+            self.start_fetch(cx);
         }
         true
     }
 
-    /// Fetches one service on a background thread and applies its snapshot when it arrives.
-    fn start_fetch(&self, cx: &mut AsyncApp, index: usize) {
-        let id = self.providers[index].id();
-        self.fetch_in_flight.borrow_mut().insert(id);
+    fn start_fetch(&self, cx: &mut AsyncApp) {
+        self.fetch_in_flight.set(true);
         let providers = self.providers.clone();
         let cfg = self.config.clone();
         let handle = self.handle;
         let in_flight = self.fetch_in_flight.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { providers[index].fetch(&cfg) });
+        let task = cx.background_executor().spawn(async move {
+            providers
+                .iter()
+                .filter(|p| cfg.services.contains(&p.id()))
+                .map(|p| p.fetch(&cfg))
+                .collect::<Vec<UsageSnapshot>>()
+        });
         cx.spawn(async move |cx| {
-            let snapshot = task.await;
-            tracing::debug!(service = %snapshot.service, status = ?snapshot.status, "fetched");
-            let _ = handle.update(cx, |w, _, cx| w.set_snapshot(snapshot, cx));
-            in_flight.borrow_mut().remove(&id);
+            let snapshots = task.await;
+            for s in &snapshots {
+                tracing::debug!(service = %s.service, status = ?s.status, "fetched");
+            }
+            let _ = handle.update(cx, |w, _, cx| {
+                for s in snapshots {
+                    w.set_snapshot(s, cx);
+                }
+            });
+            in_flight.set(false);
         })
         .detach();
     }
