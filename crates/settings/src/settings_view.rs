@@ -535,7 +535,7 @@ impl SettingsView {
             )
             .child(
                 row("agy 갱신 간격", cx)
-                    .hint("agy 값을 가져오는 데 약 5초 걸림")
+                    .hint("agy는 값을 얻는 데 약 5초 걸림")
                     .error(self.number_error(NumberField::RefreshAgy))
                     .control(
                         self.number_input(NumberField::RefreshAgy, "agy 갱신 간격(초)")

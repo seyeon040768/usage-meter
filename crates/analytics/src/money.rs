@@ -24,7 +24,7 @@ impl Money {
             (true, unpriced) => {
                 let amount = self.amount(self.convert(usd));
                 if unpriced {
-                    format!("{amount} · 일부 미확인")
+                    format!("{amount} +미확인")
                 } else {
                     amount
                 }
@@ -99,7 +99,7 @@ mod tests {
     fn converts_and_formats_usd_by_default() {
         let usd = money("USD", 1.0);
         assert_eq!(usd.format(1.5, 0), "$1.50");
-        assert_eq!(usd.format(1.5, 3), "$1.50 · 일부 미확인");
+        assert_eq!(usd.format(1.5, 3), "$1.50 +미확인");
         assert_eq!(usd.format(0.0, 3), "단가 없음");
         assert_eq!(usd.format(0.0, 0), "$0.00");
     }

@@ -298,10 +298,9 @@ impl AnalyticsView {
             Status::Scanning => "로그를 분석하는 중입니다…".into(),
             Status::Failed(message) => format!("분석 실패: {message}").into(),
             Status::Done(loaded) => format!(
-                "파일 {}개 (이번에 다시 읽음 {}개) · 세션 {}개 · 해석하지 못한 줄 {}개 · 통화 {} (1 USD = {})",
+                "파일 {}개 (이번에 다시 읽음 {}개) · 해석하지 못한 줄 {}개 · 통화 {} (1 USD = {})",
                 loaded.files,
                 loaded.reparsed,
-                self.report.session_count,
                 loaded.skipped,
                 self.money.currency,
                 self.money.usd_rate
@@ -362,7 +361,7 @@ impl AnalyticsView {
 
     fn render_analytics(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let footnote = note(
-            "Claude Code와 Codex의 로컬 세션 로그만 읽습니다. 구독 청구액이 아니라 API 단가로 환산한 추정치입니다. 단가를 알 수 없는 토큰은 비용에서 빠지며, 그런 토큰이 있으면 '일부 미확인'으로 표시됩니다. 통화와 환율은 설정 파일의 [analytics] 항목에서 정합니다. Antigravity(agy)는 로그 형식이 달라 제외했습니다.",
+            "Claude Code와 Codex의 로컬 세션 로그만 읽습니다. 구독 청구액이 아니라 API 단가로 환산한 추정치입니다. 단가를 알 수 없는 토큰은 비용에서 빠집니다(+미확인). 통화와 환율은 설정 파일의 [analytics] 항목에서 정합니다. Antigravity(agy)는 로그 형식이 달라 제외했습니다.",
             cx,
         );
         let section_bar = self.section_bar(cx);
@@ -513,17 +512,13 @@ fn one_shot_share(one_shot: usize, edits: usize) -> String {
 }
 
 /// Change against the previous period, e.g. `직전 기간 대비 +20%`. `None` when there is no base.
-/// Change against the previous period. A near-empty previous period would print a figure like
-/// `+49183%`, so anything at 10x or more says so in words instead.
 fn change_text(current: f64, previous: f64) -> Option<String> {
-    if previous <= 0.0 {
-        return None;
-    }
-    let ratio = current / previous;
-    if ratio >= 10.0 {
-        return Some("직전 기간 대비 10배 이상".to_owned());
-    }
-    Some(format!("직전 기간 대비 {:+.0}%", (ratio - 1.0) * 100.0))
+    (previous > 0.0).then(|| {
+        format!(
+            "직전 기간 대비 {:+.0}%",
+            (current - previous) / previous * 100.0
+        )
+    })
 }
 
 #[cfg(test)]
@@ -546,14 +541,6 @@ mod tests {
             Some("직전 기간 대비 +20%")
         );
         assert_eq!(change_text(5.0, 0.0), None);
-        assert_eq!(
-            change_text(500.0, 1.0).as_deref(),
-            Some("직전 기간 대비 10배 이상")
-        );
-        assert_eq!(
-            change_text(50.0, 100.0).as_deref(),
-            Some("직전 기간 대비 -50%")
-        );
     }
 
     #[core::prelude::v1::test]
