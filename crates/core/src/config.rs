@@ -15,8 +15,8 @@ use std::time::Duration;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Seconds between usage fetches (min 30).
-    pub refresh_secs: u64,
+    /// Seconds between usage fetches, per service.
+    pub refresh: RefreshConfig,
     /// Remaining % below which a bar and its number turn red.
     pub warn_threshold: f32,
     /// Services to show, left to right. Omit one to hide it.
@@ -121,10 +121,45 @@ impl AgyConfig {
     }
 }
 
+/// Seconds between fetches of each service. agy is slower to ask (`agy usage` takes about
+/// 5 s), so its default is longer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RefreshConfig {
+    pub claude: u64,
+    pub codex: u64,
+    pub agy: u64,
+}
+
+impl Default for RefreshConfig {
+    fn default() -> Self {
+        Self { claude: 60, codex: 60, agy: 180 }
+    }
+}
+
+impl RefreshConfig {
+    /// The interval for one service.
+    pub fn secs(&self, service: ServiceId) -> u64 {
+        match service {
+            ServiceId::Claude => self.claude,
+            ServiceId::Codex => self.codex,
+            ServiceId::Agy => self.agy,
+        }
+    }
+
+    /// Raises every interval to the minimum.
+    fn sanitized(mut self) -> Self {
+        self.claude = self.claude.max(MIN_REFRESH_SECS);
+        self.codex = self.codex.max(MIN_REFRESH_SECS);
+        self.agy = self.agy.max(MIN_REFRESH_SECS);
+        self
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
-            refresh_secs: 60,
+            refresh: RefreshConfig::default(),
             warn_threshold: 10.0,
             services: ServiceId::ALL.to_vec(),
             appearance: Appearance::default(),
@@ -203,9 +238,6 @@ pub fn render(config: &Config) -> String {
 # 이 파일을 저장하면 실행 중인 위젯에 바로 반영됩니다.
 # 허용 범위를 벗어난 값은 가장 가까운 허용 값으로 보정됩니다.
 
-# 사용량을 다시 가져오는 간격(초). 최소 30. 기본 60.
-refresh_secs = {refresh_secs}
-
 # 남은 사용량(%)이 이 값보다 작아지면 막대와 숫자를 경고 색으로 표시합니다. 0~100. 기본 10.
 warn_threshold = {warn_threshold}
 
@@ -245,6 +277,13 @@ offset_x = {offset_x}
 # 전체 화면 앱이 앞에 있을 때 위젯을 숨길지 여부(true/false).
 hide_on_fullscreen = {hide_on_fullscreen}
 
+[refresh]
+# 서비스별 사용량 갱신 간격(초). 최소 30.
+# agy는 `agy usage`를 실행해 값을 얻고 약 5초 걸리므로 기본 180초입니다.
+claude = {refresh_claude}
+codex = {refresh_codex}
+agy = {refresh_agy}
+
 [agy]
 # 막대에 쓸 agy 사용량 그룹. "claude-gpt"(Claude·GPT 모델) 또는 "gemini"(Gemini 모델).
 # 위쪽 "5h" 막대와 아래쪽 "1w" 막대가 이 그룹의 5시간 한도와 주간 한도를 보여 줍니다.
@@ -257,7 +296,9 @@ currency = {analytics_currency}
 # 1달러당 해당 통화 금액. 환율은 자동으로 가져오지 않으니 직접 입력합니다. 기본 1.0.
 usd_rate = {analytics_rate}
 "##,
-        refresh_secs = config.refresh_secs,
+        refresh_claude = config.refresh.claude,
+        refresh_codex = config.refresh.codex,
+        refresh_agy = config.refresh.agy,
         warn_threshold = float(config.warn_threshold),
         autostart = config.autostart,
         theme = q(theme),
@@ -306,9 +347,9 @@ fn save_at(file: &Path, config: &Config) -> anyhow::Result<()> {
 
 impl Config {
     /// Clamps out-of-range values and repairs invalid ones so every consumer gets a usable config:
-    /// `refresh_secs >= 30`, `warn_threshold` in 0..=100, duplicate services removed (first wins).
+    /// Every refresh interval `>= 30`, `warn_threshold` in 0..=100, duplicate services removed (first wins).
     pub fn sanitized(mut self) -> Self {
-        self.refresh_secs = self.refresh_secs.max(MIN_REFRESH_SECS);
+        self.refresh = self.refresh.sanitized();
         self.warn_threshold = if self.warn_threshold.is_finite() {
             self.warn_threshold.clamp(0.0, 100.0)
         } else {
@@ -546,8 +587,9 @@ mod tests {
 
     #[test]
     fn sanitize_clamps_refresh_and_threshold() {
-        let cfg = Config { refresh_secs: 5, warn_threshold: 250.0, ..Config::default() }.sanitized();
-        assert_eq!(cfg.refresh_secs, 30);
+        let refresh = RefreshConfig { claude: 5, codex: 5, agy: 5 };
+        let cfg = Config { refresh, warn_threshold: 250.0, ..Config::default() }.sanitized();
+        assert_eq!(cfg.refresh, RefreshConfig { claude: 30, codex: 30, agy: 30 });
         assert_eq!(cfg.warn_threshold, 100.0);
 
         let cfg = Config { warn_threshold: -3.0, ..Config::default() }.sanitized();
@@ -556,8 +598,18 @@ mod tests {
         let cfg = Config { warn_threshold: f32::NAN, ..Config::default() }.sanitized();
         assert_eq!(cfg.warn_threshold, Config::default().warn_threshold);
 
-        let cfg = Config { refresh_secs: 90, ..Config::default() }.sanitized();
-        assert_eq!(cfg.refresh_secs, 90);
+        let refresh = RefreshConfig { claude: 90, ..RefreshConfig::default() };
+        let cfg = Config { refresh, ..Config::default() }.sanitized();
+        assert_eq!(cfg.refresh.claude, 90);
+        assert_eq!(cfg.refresh.agy, 180);
+    }
+
+    #[test]
+    fn refresh_defaults_are_60_60_180_and_per_service() {
+        let refresh = RefreshConfig::default();
+        assert_eq!(refresh.secs(ServiceId::Claude), 60);
+        assert_eq!(refresh.secs(ServiceId::Codex), 60);
+        assert_eq!(refresh.secs(ServiceId::Agy), 180);
     }
 
     #[test]
@@ -662,19 +714,20 @@ mod tests {
     fn load_or_create_reads_and_sanitizes_existing_file() {
         let tmp = TempDir::new("existing");
         let file = tmp.file();
-        std::fs::write(&file, "refresh_secs = 1\n[appearance]\nscale = 3.0\n").unwrap();
+        std::fs::write(&file, "[refresh]\nclaude = 1\n[appearance]\nscale = 3.0\n").unwrap();
         let cfg = load_or_create_at(&file);
-        assert_eq!(cfg.refresh_secs, 30);
+        assert_eq!(cfg.refresh.claude, 30);
+        assert_eq!(cfg.refresh.agy, 180, "unset services keep their default");
         assert_eq!(cfg.appearance.scale, 1.5);
         assert_eq!(cfg.services, Config::default().services);
-        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 3, "file must not be rewritten");
+        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 4, "file must not be rewritten");
     }
 
     #[test]
     fn load_or_create_falls_back_to_defaults_on_parse_error_without_overwriting() {
         let tmp = TempDir::new("broken");
         let file = tmp.file();
-        let broken = "refresh_secs = \"soon\"\n";
+        let broken = "[refresh]\nclaude = \"soon\"\n";
         std::fs::write(&file, broken).unwrap();
         assert_eq!(load_or_create_at(&file), Config::default());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
@@ -705,10 +758,10 @@ mod tests {
         let (tx, rx) = mpsc::channel::<Config>();
         let watcher = watch_file(file.clone(), tx).expect("start watcher");
 
-        std::fs::write(&file, "refresh_secs = 90\n").unwrap();
+        std::fs::write(&file, "[refresh]\nclaude = 90\n").unwrap();
         let cfg = rx.recv_timeout(Duration::from_secs(10)).expect("reloaded config");
-        assert_eq!(cfg.refresh_secs, 90);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "refresh_secs = 90\n", "watcher must not re-create the file");
+        assert_eq!(cfg.refresh.claude, 90);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[refresh]\nclaude = 90\n", "watcher must not re-create the file");
 
         drop(watcher);
     }
@@ -716,7 +769,7 @@ mod tests {
     #[test]
     fn reload_rejects_empty_and_keeps_autostart_when_key_missing() {
         assert!(parse_reload("  \n", true).is_err());
-        assert!(parse_reload("refresh_secs = 60\n", true).unwrap().autostart);
+        assert!(parse_reload("[refresh]\nclaude = 60\n", true).unwrap().autostart);
         assert!(!parse_reload("autostart = false\n", true).unwrap().autostart);
         assert!(parse_reload("autostart = true\n", false).unwrap().autostart);
     }
@@ -725,7 +778,7 @@ mod tests {
     fn with_autostart_replaces_top_level_line_only() {
         let text = "# c\nautostart = false\n\n[appearance]\nscale = 1.0\n";
         assert_eq!(with_autostart(text, true), "# c\nautostart = true\n\n[appearance]\nscale = 1.0\n");
-        let no_key = "refresh_secs = 60\n[agy]\ngroup = \"gemini\"\n";
+        let no_key = "[refresh]\nclaude = 60\n[agy]\ngroup = \"gemini\"\n";
         let out = with_autostart(no_key, true);
         assert!(toml::from_str::<Config>(&out).unwrap().autostart);
         assert!(toml::from_str::<Config>(&with_autostart(&render(&Config::default()), true)).unwrap().autostart);
@@ -736,7 +789,7 @@ mod tests {
     #[allow(clippy::field_reassign_with_default)]
     fn render_round_trips_custom_values() {
         let mut c = Config::default();
-        c.refresh_secs = 120;
+        c.refresh = RefreshConfig { claude: 120, codex: 45, agy: 300 };
         c.warn_threshold = 12.5;
         c.services = vec![ServiceId::Agy, ServiceId::Claude];
         c.autostart = true;
@@ -748,7 +801,7 @@ mod tests {
         c.placement.hide_on_fullscreen = false;
         c.agy.group = "gemini".into();
         let text = render(&c);
-        assert!(text.contains("# 사용량을 다시 가져오는 간격"));
+        assert!(text.contains("[refresh]"));
         assert_eq!(toml::from_str::<Config>(&text).unwrap(), c);
     }
 
@@ -758,10 +811,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("usage-meter-save-{}", std::process::id()));
         let file = dir.join("config.toml");
         let mut c = Config::default();
-        c.refresh_secs = 5; // below minimum
+        c.refresh.agy = 5; // below minimum
         save_at(&file, &c).unwrap();
         let back = read_config(&file).unwrap();
-        assert_eq!(back.refresh_secs, 30);
+        assert_eq!(back.refresh.agy, 30);
         assert!(std::fs::read_to_string(&file).unwrap().starts_with("# usage-meter 설정 파일"));
         let _ = std::fs::remove_dir_all(&dir);
     }
