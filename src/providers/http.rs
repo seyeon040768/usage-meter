@@ -46,11 +46,3 @@ pub fn get(url: &str, headers: &[(&str, &str)]) -> Result<String, HttpError> {
     }
     Ok(request.call()?.body_mut().read_to_string()?)
 }
-
-pub fn post(url: &str, headers: &[(&str, &str)], body: &str) -> Result<String, HttpError> {
-    let mut request = agent().post(url);
-    for (name, value) in headers {
-        request = request.header(*name, *value);
-    }
-    Ok(request.send(body)?.body_mut().read_to_string()?)
-}

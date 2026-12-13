@@ -98,13 +98,27 @@ pub struct Placement {
     pub hide_on_fullscreen: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgyConfig {
-    /// Model whose quota fills the top ("5h") bar. Empty = server's default agent model.
-    pub model: String,
-    /// Model whose quota fills the bottom ("1w") bar. Empty = tiered "pro" model; "none" = show '—'.
-    pub week_model: String,
+    /// Quota group whose 5h and weekly windows fill the bars: "claude-gpt" or "gemini".
+    pub group: String,
+}
+
+impl Default for AgyConfig {
+    fn default() -> Self {
+        Self { group: "claude-gpt".into() }
+    }
+}
+
+impl AgyConfig {
+    /// Keeps a known group; anything else falls back to the default.
+    fn sanitized(mut self) -> Self {
+        if !matches!(self.group.as_str(), "claude-gpt" | "gemini") {
+            self.group = AgyConfig::default().group;
+        }
+        self
+    }
 }
 
 impl Default for Config {
@@ -232,11 +246,9 @@ offset_x = {offset_x}
 hide_on_fullscreen = {hide_on_fullscreen}
 
 [agy]
-# 위쪽 "5h" 막대에 쓸 모델 이름. 비워 두면 서버가 정한 기본 에이전트 모델을 씁니다.
-model = {model}
-
-# 아래쪽 "1w" 막대에 쓸 모델 이름. 비워 두면 "pro" 계열 모델을 쓰고, "none"이면 '—'로 표시합니다.
-week_model = {week_model}
+# 막대에 쓸 agy 사용량 그룹. "claude-gpt"(Claude·GPT 모델) 또는 "gemini"(Gemini 모델).
+# 위쪽 "5h" 막대와 아래쪽 "1w" 막대가 이 그룹의 5시간 한도와 주간 한도를 보여 줍니다.
+group = {group}
 
 [analytics]
 # 사용량 분석 탭과 내보내기에서 추정 비용을 표시할 통화 코드(ISO 4217, 예: "USD", "KRW", "EUR"). 기본 "USD".
@@ -257,8 +269,7 @@ usd_rate = {analytics_rate}
         show_window_labels = a.show_window_labels,
         offset_x = config.placement.offset_x,
         hide_on_fullscreen = config.placement.hide_on_fullscreen,
-        model = q(&config.agy.model),
-        week_model = q(&config.agy.week_model),
+        group = q(&config.agy.group),
         analytics_currency = q(&config.analytics.currency),
         analytics_rate = float64(config.analytics.usd_rate),
     )
@@ -306,6 +317,7 @@ impl Config {
         self.services = dedup_services(self.services);
         self.appearance = self.appearance.sanitized();
         self.analytics = self.analytics.sanitized();
+        self.agy = self.agy.sanitized();
         self
     }
 }
@@ -713,7 +725,7 @@ mod tests {
     fn with_autostart_replaces_top_level_line_only() {
         let text = "# c\nautostart = false\n\n[appearance]\nscale = 1.0\n";
         assert_eq!(with_autostart(text, true), "# c\nautostart = true\n\n[appearance]\nscale = 1.0\n");
-        let no_key = "refresh_secs = 60\n[agy]\nmodel = \"\"\n";
+        let no_key = "refresh_secs = 60\n[agy]\ngroup = \"gemini\"\n";
         let out = with_autostart(no_key, true);
         assert!(toml::from_str::<Config>(&out).unwrap().autostart);
         assert!(toml::from_str::<Config>(&with_autostart(&render(&Config::default()), true)).unwrap().autostart);
@@ -734,8 +746,7 @@ mod tests {
         c.appearance.show_window_labels = false;
         c.placement.offset_x = -4;
         c.placement.hide_on_fullscreen = false;
-        c.agy.model = "claude-opus-5-5-low".into();
-        c.agy.week_model = "none".into();
+        c.agy.group = "gemini".into();
         let text = render(&c);
         assert!(text.contains("# 사용량을 다시 가져오는 간격"));
         assert_eq!(toml::from_str::<Config>(&text).unwrap(), c);

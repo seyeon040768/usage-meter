@@ -22,18 +22,17 @@ Redacted sample responses: `tests/fixtures/`.
   `"rate_limits"` → `payload.rate_limits.primary|secondary` (`used_percent`, `window_minutes`, `resets_at`). Status = Stale.
 
 ## agy (Antigravity CLI)
-- Token: Windows Credential Manager, generic credential target `gemini:antigravity`, UTF-8 JSON blob
-  `{"token":{"access_token","refresh_token","expiry"(RFC3339),"expires_in"},...}`. Read with `CredReadW` only.
-- `POST https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels`, body `{}`
-  headers: `Authorization: Bearer <t>`, `Content-Type: application/json`,
-  **`User-Agent: antigravity/1.5.27 windows/amd64`** (other UAs → 403).
-- Response: `models.<id>.quotaInfo.remainingFraction` (0..1, **remaining**) + `resetTime` (RFC 3339; absent = no limit),
-  `defaultAgentModelId`, `tieredModelIds.pro[0]`.
-- Observed: Claude-family models reset within ~5h; Gemini family resets in days (weekly-like).
-- Access token lasts ~1h; agy refreshes it only while running. We do **not** refresh it ourselves
-  (would require agy's embedded OAuth client secret). When expired (401 or `expiry` past):
-  return the last good snapshot with `Stale`, applying `UsageWindow::assume_reset(now)` so passed reset times show 100%.
-  Persist the last good agy snapshot to `%APPDATA%\usage-meter\agy-cache.json` so it survives restarts.
+- Command: `agy usage --json` (official CLI; no token is read or sent by us). Output is one JSON object:
+  `command.data.groups[]` with `name` ("Gemini Models" → `gemini`, "Claude and GPT models" → `claude-gpt`)
+  and `buckets[]` with `window` ("5h" | "weekly"), `remaining_fraction` (0..1, **remaining**; omitted = 0),
+  `reset_time` (RFC 3339; absent = not limited).
+- Takes about 5–6 s per call on the dev machine; the process is run with a 15 s timeout and no console window.
+- The widget shows the group chosen by `[agy] group` (default `claude-gpt`): 5h bar = group's `5h`, 1w bar = its `weekly`.
+- Failure (agy missing, timeout, unparsable output): last good values from `%APPDATA%\usage-meter\agy-cache.json`,
+  shown `Stale` with `assume_reset(now)`; with no cache, an error. The cache keeps both groups, so changing `group` works offline.
+- Not verified: whether `agy usage` refreshes an expired token itself. Until checked, expired-token behaviour is unknown.
+- Removed: the earlier `fetchAvailableModels` call with a spoofed User-Agent and the direct Credential Manager read
+  (unofficial; terms-of-service risk).
 - Local language-server (`~/.gemini/antigravity/daemon/hub_*.json`) exists only while the IDE runs — not used.
 
 ## Local session logs (usage analysis tab only)
