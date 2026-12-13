@@ -107,7 +107,7 @@ pub struct AgyConfig {
 
 impl Default for AgyConfig {
     fn default() -> Self {
-        Self { group: "gemini".into() }
+        Self { group: "claude-gpt".into() }
     }
 }
 

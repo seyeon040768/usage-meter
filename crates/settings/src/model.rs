@@ -79,13 +79,13 @@ pub struct ModelChoice {
 pub fn agy_group_choices() -> Vec<ModelChoice> {
     vec![
         ModelChoice {
-            value: "gemini".into(),
-            label: "Gemini 모델 (기본)".into(),
+            value: "claude-gpt".into(),
+            label: "Claude · GPT 모델".into(),
             detail: None,
         },
         ModelChoice {
-            value: "claude-gpt".into(),
-            label: "Claude · GPT 모델".into(),
+            value: "gemini".into(),
+            label: "Gemini 모델".into(),
             detail: None,
         },
     ]
@@ -149,7 +149,7 @@ mod tests {
     fn agy_group_choices_are_the_two_reported_groups() {
         let choices = agy_group_choices();
         let values: Vec<&str> = choices.iter().map(|c| c.value.as_str()).collect();
-        assert_eq!(values, ["gemini", "claude-gpt"]);
+        assert_eq!(values, ["claude-gpt", "gemini"]);
     }
 
 

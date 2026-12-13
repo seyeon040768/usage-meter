@@ -175,7 +175,7 @@ Changing `refresh_secs`, `services` or `[agy]` triggers an immediate refresh.
 
 | Key | Default | Description |
 |---|---|---|
-| `group` | `"gemini"` | Quota group for both bars: `"gemini"` (Gemini models) or `"claude-gpt"` (Claude and GPT models, which agy also offers). Each group has its own 5h and weekly limits. |
+| `group` | `"claude-gpt"` | Quota group for both bars: `"claude-gpt"` (Claude and GPT models) or `"gemini"` (Gemini models). Each group has its own 5h and weekly limits. |
 
 </details>
 
