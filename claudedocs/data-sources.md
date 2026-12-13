@@ -27,7 +27,7 @@ Redacted sample responses: `tests/fixtures/`.
   and `buckets[]` with `window` ("5h" | "weekly"), `remaining_fraction` (0..1, **remaining**; omitted = 0),
   `reset_time` (RFC 3339; absent = not limited).
 - Takes about 5–6 s per call on the dev machine; the process is run with a 15 s timeout and no console window.
-- The widget shows the group chosen by `[agy] group` (default `claude-gpt`): 5h bar = group's `5h`, 1w bar = its `weekly`.
+- The widget shows the group chosen by `[agy] group` (default `gemini`; `claude-gpt` is the Claude and GPT group agy also offers): 5h bar = group's `5h`, 1w bar = its `weekly`.
 - Failure (agy missing, timeout, unparsable output): last good values from `%APPDATA%\usage-meter\agy-cache.json`,
   shown `Stale` with `assume_reset(now)`; with no cache, an error. The cache keeps both groups, so changing `group` works offline.
 - Not verified: whether `agy usage` refreshes an expired token itself. Until checked, expired-token behaviour is unknown.
