@@ -26,6 +26,13 @@ use ui::UsageWidget;
 const TICK: Duration = Duration::from_millis(500);
 
 fn main() {
+    // `usage-meter.exe --claude-statusline`: Claude Code's statusLine command. Handled before
+    // logging starts, because stdout is the status line text.
+    if std::env::args().nth(1).as_deref() == Some("--claude-statusline") {
+        providers::claude_statusline::run_command();
+        return;
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("USAGE_METER_LOG")

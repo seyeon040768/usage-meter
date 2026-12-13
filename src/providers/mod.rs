@@ -9,6 +9,7 @@ use crate::model::{ServiceId, UsageSnapshot};
 
 pub mod agy;
 pub mod claude;
+pub mod claude_statusline;
 pub mod codex;
 mod credman;
 mod hidden;

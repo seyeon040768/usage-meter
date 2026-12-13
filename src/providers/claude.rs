@@ -1,4 +1,5 @@
-//! Claude Code usage from the OAuth usage endpoint. See claudedocs/data-sources.md.
+//! Claude Code usage: from Claude Code's status line when it is fresh, otherwise from the
+//! OAuth usage endpoint. See claudedocs/data-sources.md.
 
 use super::Provider;
 use super::http::{self, HttpError};
@@ -55,6 +56,18 @@ impl Provider for ClaudeProvider {
 
     fn fetch(&self, _config: &Config) -> UsageSnapshot {
         let now = now_unix();
+        // Free and never rate-limited: Claude Code saved it after its latest reply.
+        if let Some((five_hour, week, captured_at)) = super::claude_statusline::path()
+            .and_then(|path| super::claude_statusline::read_fresh(&path, now))
+        {
+            return UsageSnapshot {
+                service: self.id(),
+                five_hour,
+                week,
+                fetched_at: captured_at,
+                status: FetchStatus::Ok,
+            };
+        }
         let mut backoff = self.backoff.lock().unwrap_or_else(|e| e.into_inner());
         if backoff.waiting(now) {
             return UsageSnapshot::error(self.id(), backoff.reason(now));

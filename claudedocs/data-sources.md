@@ -4,6 +4,13 @@ All endpoints are unofficial. Never log tokens. Never write to another app's cre
 Redacted sample responses: `tests/fixtures/`.
 
 ## Claude
+- First choice: Claude Code's status line (documented: https://code.claude.com/docs/en/statusline).
+  `statusLine.command` = `usage-meter.exe --claude-statusline`. Claude Code runs it after each reply with JSON on stdin;
+  for Pro/Max/Ultra it holds `rate_limits.five_hour` / `seven_day`: `used_percentage` (0-100), `resets_at` (unix s),
+  present only after the session's first reply; a window is dropped once it resets. `providers/claude_statusline.rs`
+  saves them to `%APPDATA%\usage-meter\claude-statusline.json` (a dropped window keeps its saved value, which reads
+  as reset) and prints `<model> · 5h N% · 1w N% 남음`. No request is made, so it is never rate-limited.
+- The widget uses that file while it is at most 15 min old; otherwise it asks the endpoint below.
 - Token: `%USERPROFILE%\.claude\.credentials.json` → `claudeAiOauth.accessToken` (also `expiresAt` ms).
 - `GET https://api.anthropic.com/api/oauth/usage`
   headers: `Authorization: Bearer <t>`, `anthropic-beta: oauth-2025-04-20`, `User-Agent: usage-meter/<ver>`

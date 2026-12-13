@@ -130,6 +130,25 @@ Costs are estimates at API prices, not subscription charges. Classification and 
 agy is not included. Set the display currency and the rate you type in under `[analytics]` in `config.toml`
 (`currency = "KRW"`, `usd_rate = 1380.0`); no exchange rate is fetched.
 
+### Claude usage from Claude Code's status line
+
+The Claude usage endpoint rate-limits frequent polling (HTTP 429). Claude Code already receives the same 5-hour and
+weekly figures with every reply and passes them to its [status line](https://code.claude.com/docs/en/statusline)
+command. Set Usage Meter as that command in `~/.claude/settings.json`:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "\"C:/Users/<you>/AppData/Local/Programs/Usage Meter/usage-meter.exe\" --claude-statusline"
+  }
+}
+```
+
+It saves the figures for the widget and shows `<model> · 5h N% · 1w N% 남음` under the Claude Code prompt. While
+Claude Code is in use the widget makes no Claude requests; after 15 minutes without a reply it asks the endpoint again.
+Usage from claude.ai or another computer appears once that happens. Only Pro, Max and Ultra plans include the figures.
+
 ### Config file
 
 Location: `%APPDATA%\usage-meter\config.toml`. On first run a default file is created with a comment for every key.
@@ -195,7 +214,7 @@ Credentials are read only. Tokens are never logged and never written to another 
 
 | Service | Credentials | Endpoint | On failure |
 |---|---|---|---|
-| Claude | `.claude\.credentials.json` (`claudeAiOauth.accessToken`) | `api.anthropic.com/api/oauth/usage` | Shows an error; on 401, "Claude Code 로그인 필요" (sign-in required). |
+| Claude | Claude Code's status line (see below), else `.claude\.credentials.json` (`claudeAiOauth.accessToken`) | `api.anthropic.com/api/oauth/usage`, only when the status line data is over 15 minutes old | Shows an error; on 401, "Claude Code 로그인 필요" (sign-in required); on 429, waits 2 → 30 minutes before asking again. |
 | Codex | `.codex\auth.json` (`tokens.access_token`, `tokens.account_id`) | `chatgpt.com/backend-api/wham/usage` | Reads the newest rollout log in `.codex\sessions\` and marks it stale. |
 | agy | None: runs the official `agy usage --json` command | — | Shows the last good value from `agy-cache.json`, dimmed. |
 
