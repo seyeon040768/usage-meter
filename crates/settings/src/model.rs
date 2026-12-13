@@ -1,9 +1,5 @@
-//! UI-independent logic: the service list, the agy model choices and value formatting.
+//! UI-independent logic: the service list, the agy group choices and value formatting.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
-use serde::Deserialize;
 use usage_meter_core::model::ServiceId;
 
 /// Every service in display order, with a visibility flag. Only visible services are saved;
@@ -69,94 +65,32 @@ impl ServiceList {
     }
 }
 
-/// The model quotas the widget cached for agy.
-#[derive(Clone, Debug, Deserialize)]
-pub struct AgyQuotas {
-    #[serde(default)]
-    default_id: String,
-    #[serde(default)]
-    pro_id: String,
-    models: BTreeMap<String, AgyQuota>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct AgyQuota {
-    remaining_pct: f32,
-}
-
-#[derive(Deserialize)]
-struct AgyCache {
-    quotas: AgyQuotas,
-}
-
-/// One entry of an agy model select.
+/// One entry of an agy select.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelChoice {
     /// What is written to the config.
     pub value: String,
     pub label: String,
-    /// Secondary text: the model's remaining quota.
+    /// Secondary text; unused for the agy groups.
     pub detail: Option<String>,
 }
 
-impl AgyQuotas {
-    pub fn parse(json: &str) -> Option<Self> {
-        let cache: AgyCache = serde_json::from_str(json).ok()?;
-        (!cache.quotas.models.is_empty()).then_some(cache.quotas)
-    }
-
-    /// Reads the widget's cache; `None` if agy has not been fetched yet.
-    pub fn load() -> Option<Self> {
-        let path: PathBuf = dirs::config_dir()?
-            .join("usage-meter")
-            .join("agy-cache.json");
-        Self::parse(&std::fs::read_to_string(path).ok()?)
-    }
-
-    /// Choices for `agy.model`. `current` stays selectable even if the cache lacks it.
-    pub fn model_choices(&self, current: &str) -> Vec<ModelChoice> {
-        self.choices(vec![default_choice(&self.default_id)], current)
-    }
-
-    /// Choices for `agy.week_model`.
-    pub fn week_model_choices(&self, current: &str) -> Vec<ModelChoice> {
-        let none = ModelChoice {
-            value: "none".into(),
-            label: "표시 안 함".into(),
+/// Choices for `agy.group`: the two quota groups `agy usage` reports.
+pub fn agy_group_choices() -> Vec<ModelChoice> {
+    vec![
+        ModelChoice {
+            value: "claude-gpt".into(),
+            label: "Claude · GPT 모델".into(),
             detail: None,
-        };
-        self.choices(vec![default_choice(&self.pro_id), none], current)
-    }
-
-    fn choices(&self, mut choices: Vec<ModelChoice>, current: &str) -> Vec<ModelChoice> {
-        choices.extend(self.models.iter().map(|(id, quota)| ModelChoice {
-            value: id.clone(),
-            label: id.clone(),
-            detail: Some(format!("{:.0}% 남음", quota.remaining_pct)),
-        }));
-        if !choices.iter().any(|choice| choice.value == current) {
-            choices.push(ModelChoice {
-                value: current.to_owned(),
-                label: current.to_owned(),
-                detail: Some("목록에 없음".into()),
-            });
-        }
-        choices
-    }
+        },
+        ModelChoice {
+            value: "gemini".into(),
+            label: "Gemini 모델".into(),
+            detail: None,
+        },
+    ]
 }
 
-fn default_choice(id: &str) -> ModelChoice {
-    let label = if id.is_empty() {
-        "기본값".to_owned()
-    } else {
-        format!("기본값 ({id})")
-    };
-    ModelChoice {
-        value: String::new(),
-        label,
-        detail: None,
-    }
-}
 
 /// Formats a decimal setting without float noise: `10`, `12.5`, `0.85`.
 pub fn format_number(value: f32) -> String {
@@ -211,44 +145,13 @@ mod tests {
         assert_eq!(list.visible(), [Agy, Claude, Codex]);
     }
 
-    const CACHE: &str = r#"{"fetched_at":1,"quotas":{"default_id":"opus","pro_id":"pro",
-        "models":{"pro":{"remaining_pct":2.8,"resets_at":2},
-                  "opus":{"remaining_pct":100.0,"resets_at":null}}}}"#;
-
-    fn values(choices: &[ModelChoice]) -> Vec<&str> {
-        choices.iter().map(|c| c.value.as_str()).collect()
-    }
-
     #[test]
-    fn model_choices_start_with_the_default_and_show_remaining_quota() {
-        let quotas = AgyQuotas::parse(CACHE).unwrap();
-        let choices = quotas.model_choices("");
-        assert_eq!(values(&choices), ["", "opus", "pro"]);
-        assert_eq!(choices[0].label, "기본값 (opus)");
-        assert_eq!(choices[2].detail.as_deref(), Some("3% 남음"));
+    fn agy_group_choices_are_the_two_reported_groups() {
+        let choices = agy_group_choices();
+        let values: Vec<&str> = choices.iter().map(|c| c.value.as_str()).collect();
+        assert_eq!(values, ["claude-gpt", "gemini"]);
     }
 
-    #[test]
-    fn week_choices_offer_hiding_the_bar() {
-        let quotas = AgyQuotas::parse(CACHE).unwrap();
-        let choices = quotas.week_model_choices("none");
-        assert_eq!(values(&choices), ["", "none", "opus", "pro"]);
-        assert_eq!(choices[0].label, "기본값 (pro)");
-        assert_eq!(choices[1].label, "표시 안 함");
-    }
-
-    #[test]
-    fn configured_model_missing_from_the_cache_stays_selectable() {
-        let quotas = AgyQuotas::parse(CACHE).unwrap();
-        let choices = quotas.model_choices("gone");
-        assert_eq!(values(&choices), ["", "opus", "pro", "gone"]);
-    }
-
-    #[test]
-    fn unusable_cache_is_rejected() {
-        assert!(AgyQuotas::parse("not json").is_none());
-        assert!(AgyQuotas::parse(r#"{"quotas":{"models":{}}}"#).is_none());
-    }
 
     #[test]
     fn numbers_and_colors_format_cleanly() {

@@ -19,12 +19,11 @@ use gpui_kit::component::{
     switch::Switch,
     tab::{Tab, TabBar},
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use usage_meter_core::config::{self, Config, ThemeMode, parse_hex_color};
 
 use crate::analytics_view::AnalyticsView;
-use crate::model::{AgyQuotas, ModelChoice, ServiceList, format_number, hex_from_channels};
+use crate::model::{ModelChoice, ServiceList, agy_group_choices, format_number, hex_from_channels};
 
 const SAVED_NOTICE: Duration = Duration::from_secs(3);
 const THEMES: [(ThemeMode, &str); 3] = [
@@ -136,37 +135,6 @@ impl ColorField {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AgyField {
-    Model,
-    WeekModel,
-}
-
-impl AgyField {
-    const ALL: [Self; 2] = [Self::Model, Self::WeekModel];
-
-    fn get(self, config: &Config) -> &str {
-        match self {
-            Self::Model => &config.agy.model,
-            Self::WeekModel => &config.agy.week_model,
-        }
-    }
-
-    fn set(self, config: &mut Config, value: String) {
-        match self {
-            Self::Model => config.agy.model = value,
-            Self::WeekModel => config.agy.week_model = value,
-        }
-    }
-
-    fn choices(self, quotas: &AgyQuotas, current: &str) -> Vec<ModelChoice> {
-        match self {
-            Self::Model => quotas.model_choices(current),
-            Self::WeekModel => quotas.week_model_choices(current),
-        }
-    }
-}
-
 #[derive(Clone)]
 struct ModelItem(ModelChoice);
 
@@ -213,10 +181,7 @@ struct ColorControl {
 }
 
 struct AgyControl {
-    field: AgyField,
     select: Entity<ModelSelect>,
-    /// Used instead of the select when the model cache is unavailable.
-    input: Entity<InputState>,
 }
 
 enum Notice {
@@ -241,11 +206,10 @@ pub struct SettingsView {
     saved: Config,
     working: Config,
     services: ServiceList,
-    quotas: Option<AgyQuotas>,
     numbers: Vec<NumberControl>,
     invalid_numbers: Vec<NumberField>,
     colors: Vec<ColorControl>,
-    agy: Vec<AgyControl>,
+    agy: AgyControl,
     notice: Notice,
     notice_timer: Option<Task<()>>,
     page: Page,
@@ -308,40 +272,21 @@ impl SettingsView {
             })
             .collect();
 
-        let agy = AgyField::ALL
-            .into_iter()
-            .map(|field| {
-                let select =
-                    cx.new(|cx| SelectState::new(Vec::<ModelItem>::new(), None, window, cx));
-                let input = cx.new(|cx| InputState::new(window, cx));
-                subscriptions.push(cx.subscribe_in(
-                    &select,
-                    window,
-                    move |this: &mut Self, _, event: &SelectEvent<Vec<ModelItem>>, _, cx| {
-                        let SelectEvent::Confirm(value) = event;
-                        if let Some(value) = value {
-                            field.set(&mut this.working, value.clone());
-                            this.edited(cx);
-                        }
-                    },
-                ));
-                subscriptions.push(cx.subscribe_in(
-                    &input,
-                    window,
-                    move |this: &mut Self, input, event: &InputEvent, _, cx| {
-                        if matches!(event, InputEvent::Change) {
-                            field.set(&mut this.working, input.read(cx).value().to_string());
-                            this.edited(cx);
-                        }
-                    },
-                ));
-                AgyControl {
-                    field,
-                    select,
-                    input,
-                }
-            })
-            .collect();
+        let agy = {
+            let select = cx.new(|cx| SelectState::new(Vec::<ModelItem>::new(), None, window, cx));
+            subscriptions.push(cx.subscribe_in(
+                &select,
+                window,
+                |this: &mut Self, _, event: &SelectEvent<Vec<ModelItem>>, _, cx| {
+                    let SelectEvent::Confirm(value) = event;
+                    if let Some(value) = value {
+                        this.working.agy.group = value.clone();
+                        this.edited(cx);
+                    }
+                },
+            ));
+            AgyControl { select }
+        };
 
         Theme::sync_system_appearance(Some(window), cx);
         subscriptions.push(window.observe_window_appearance(|window, cx| {
@@ -359,7 +304,6 @@ impl SettingsView {
             services: ServiceList::from_visible(&config.services),
             saved: config.clone(),
             working: config,
-            quotas: AgyQuotas::load(),
             numbers,
             invalid_numbers: Vec::new(),
             colors,
@@ -398,27 +342,16 @@ impl SettingsView {
                 .input
                 .update(cx, |input, cx| input.set_value(text, window, cx));
         }
-        for control in &self.agy {
-            let current = control.field.get(&self.working).to_owned();
-            control
-                .input
-                .update(cx, |input, cx| input.set_value(current.clone(), window, cx));
-            let Some(quotas) = &self.quotas else { continue };
-            let items: Vec<ModelItem> = control
-                .field
-                .choices(quotas, &current)
-                .into_iter()
-                .map(ModelItem)
-                .collect();
-            let selected = items
-                .iter()
-                .position(|item| item.0.value == current)
-                .map(|row| IndexPath::default().row(row));
-            control.select.update(cx, |select, cx| {
-                select.set_items(items, window, cx);
-                select.set_selected_index(selected, window, cx);
-            });
-        }
+        let current = self.working.agy.group.clone();
+        let items: Vec<ModelItem> = agy_group_choices().into_iter().map(ModelItem).collect();
+        let selected = items
+            .iter()
+            .position(|item| item.0.value == current)
+            .map(|row| IndexPath::default().row(row));
+        self.agy.select.update(cx, |select, cx| {
+            select.set_items(items, window, cx);
+            select.set_selected_index(selected, window, cx);
+        });
         cx.notify();
     }
 
@@ -522,7 +455,6 @@ impl SettingsView {
     fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.saved = config::load_or_create();
         self.working = self.saved.clone();
-        self.quotas = AgyQuotas::load();
         self.sync_controls(window, cx);
         self.edited(cx);
     }
@@ -732,26 +664,14 @@ impl SettingsView {
     }
 
     fn agy_section(&self, cx: &mut Context<Self>) -> Div {
-        let mut section = section("agy").when(self.quotas.is_none(), |this| {
-            this.child(caption("agy를 한 번 실행하면 모델 목록이 표시됩니다.", cx))
-        });
-        for control in &self.agy {
-            let (label, hint) = match control.field {
-                AgyField::Model => ("5h 막대 모델", "비우면 기본 에이전트 모델"),
-                AgyField::WeekModel => ("1w 막대 모델", "비우면 pro, none이면 숨김"),
-            };
-            let row = row(label, cx);
-            section = section.child(if self.quotas.is_some() {
-                row.control(
-                    Select::new(&control.select)
-                        .menu_width(rems(20.))
-                        .accessibility_label(label),
-                )
-            } else {
-                row.hint(hint).control(Input::new(&control.input))
-            });
-        }
-        section
+        let label = "사용량 그룹";
+        section("agy").child(
+            row(label, cx).hint("막대의 5h·1w 한도가 속한 모델 그룹").control(
+                Select::new(&self.agy.select)
+                    .menu_width(rems(20.))
+                    .accessibility_label(label),
+            ),
+        )
     }
 
     fn footer(&self, cx: &mut Context<Self>) -> Div {
