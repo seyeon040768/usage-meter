@@ -121,8 +121,8 @@ impl AgyConfig {
     }
 }
 
-/// Seconds between fetches of each service. agy is slower to ask (`agy usage` takes about
-/// 5 s), so its default is longer.
+/// Seconds between fetches of each service. 180 s for all: the Claude usage endpoint
+/// rate-limits polling every minute, and `agy usage` takes about 5 s to run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RefreshConfig {
@@ -133,7 +133,7 @@ pub struct RefreshConfig {
 
 impl Default for RefreshConfig {
     fn default() -> Self {
-        Self { claude: 60, codex: 60, agy: 180 }
+        Self { claude: 180, codex: 180, agy: 180 }
     }
 }
 
@@ -279,7 +279,8 @@ hide_on_fullscreen = {hide_on_fullscreen}
 
 [refresh]
 # 서비스별 사용량 갱신 간격(초). 최소 30.
-# agy는 `agy usage`를 실행해 값을 얻고 약 5초 걸리므로 기본 180초입니다.
+# 기본 180초. Claude 사용량 API는 1분마다 물으면 요청 제한(429)에 걸리고,
+# agy는 `agy usage`를 실행해 값을 얻느라 약 5초 걸립니다.
 claude = {refresh_claude}
 codex = {refresh_codex}
 agy = {refresh_agy}
@@ -605,10 +606,10 @@ mod tests {
     }
 
     #[test]
-    fn refresh_defaults_are_60_60_180_and_per_service() {
+    fn refresh_defaults_are_180_and_per_service() {
         let refresh = RefreshConfig::default();
-        assert_eq!(refresh.secs(ServiceId::Claude), 60);
-        assert_eq!(refresh.secs(ServiceId::Codex), 60);
+        assert_eq!(refresh.secs(ServiceId::Claude), 180);
+        assert_eq!(refresh.secs(ServiceId::Codex), 180);
         assert_eq!(refresh.secs(ServiceId::Agy), 180);
     }
 

@@ -9,7 +9,7 @@ Redacted sample responses: `tests/fixtures/`.
   headers: `Authorization: Bearer <t>`, `anthropic-beta: oauth-2025-04-20`, `User-Agent: usage-meter/<ver>`
 - `five_hour.utilization` / `seven_day.utilization` = **used %** (0-100). `resets_at` RFC 3339.
 - Expired token → 401: report Error "Claude Code 로그인 필요" (Claude Code refreshes it itself when used).
-- Rate limited → 429 (no `Retry-After`). Polling every 60 s keeps it limited, so after a 429 the provider skips
+- Rate limited → 429 (no `Retry-After`). Polling every 60 s kept it limited (default is now 180 s), so after a 429 the provider skips
   requests for 2 min, doubling per further 429 up to 30 min; a success resets it. The bar shows the last values dimmed.
 
 ## Codex
@@ -26,11 +26,17 @@ Redacted sample responses: `tests/fixtures/`.
   `command.data.groups[]` with `name` ("Gemini Models" → `gemini`, "Claude and GPT models" → `claude-gpt`)
   and `buckets[]` with `window` ("5h" | "weekly"), `remaining_fraction` (0..1, **remaining**; omitted = 0),
   `reset_time` (RFC 3339; absent = not limited).
-- Takes about 5–6 s per call on the dev machine; the process is run with a 15 s timeout and no console window.
+- Takes about 4–6 s per call on the dev machine. Run by `providers/hidden.rs` with a 30 s timeout:
+  - on a desktop of its own that is never shown, so no window of agy or its children can appear
+    (with only `CREATE_NO_WINDOW`, a window flashed now and then; agy starts an updater and MCP servers);
+  - inside a kill-on-close job object, so nothing it started outlives the run;
+  - with `AGY_CLI_DISABLE_AUTO_UPDATE=true` (also used by token-monitor) and a fresh empty temp folder as cwd;
+  - only if Credential Manager holds `gemini:antigravity`; otherwise "agy 로그인 필요", so a signed-out agy
+    never opens a browser to sign in.
 - The widget shows the group chosen by `[agy] group` (default `gemini`; `claude-gpt` is the Claude and GPT group agy also offers): 5h bar = group's `5h`, 1w bar = its `weekly`.
 - Failure (agy missing, timeout, unparsable output): last good values from `%APPDATA%\usage-meter\agy-cache.json`,
   shown `Stale` with `assume_reset(now)`; with no cache, an error. The cache keeps both groups, so changing `group` works offline.
-- Not verified: whether `agy usage` refreshes an expired token itself. Until checked, expired-token behaviour is unknown.
+- Verified 2026-12-14: `agy usage` renews an expired token itself (and writes it back to Credential Manager).
 - Removed: the earlier `fetchAvailableModels` call with a spoofed User-Agent and the direct Credential Manager read
   (unofficial; terms-of-service risk).
 - Local language-server (`~/.gemini/antigravity/daemon/hub_*.json`) exists only while the IDE runs — not used.
@@ -75,4 +81,4 @@ Cache: `%APPDATA%\usage-meter\analytics-cache.json` (per-file records; a file is
 |---|---|---|
 | Claude | five_hour | seven_day |
 | Codex | window with 18000 s | window with 604800 s |
-| agy | `agy.model` (default `defaultAgentModelId`) | `agy.week_model` (default `tieredModelIds.pro[0]`, "none" → '—') |
+| agy | `5h` bucket of `[agy] group` | `weekly` bucket of `[agy] group` |

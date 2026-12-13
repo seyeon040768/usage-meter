@@ -7,18 +7,17 @@ use crate::model::{
     FetchStatus, ServiceId, UnixSecs, UsageSnapshot, UsageWindow, now_unix, parse_rfc3339,
 };
 use serde::{Deserialize, Serialize};
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-const TIMEOUT: Duration = Duration::from_secs(15);
+const TIMEOUT: Duration = Duration::from_secs(30);
 const NO_USAGE: &str = "사용량 정보 없음";
 const UNAVAILABLE: &str = "agy 실행 필요";
-/// `CREATE_NO_WINDOW`: keeps a console window from flashing up for each refresh.
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const LOGIN_REQUIRED: &str = "agy 로그인 필요";
+/// agy keeps its sign-in here. Without it, agy is not run: it could open a browser to sign in.
+const CREDENTIAL_TARGET: &str = "gemini:antigravity";
+/// agy checks for updates now and then during a run; the updater flashed a window.
+const AGY_ENV: &[(&str, &str)] = &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")];
 
 /// The two quota groups `agy usage` reports; the config's `group` names one of them.
 pub const GROUP_GEMINI: &str = "gemini";
@@ -33,6 +32,9 @@ impl Provider for AgyProvider {
     }
 
     fn fetch(&self, config: &Config) -> UsageSnapshot {
+        if super::credman::read_generic(CREDENTIAL_TARGET).is_none() {
+            return UsageSnapshot::error(self.id(), LOGIN_REQUIRED);
+        }
         let cache = cache_path();
         let now = now_unix();
         match run_usage() {
@@ -42,45 +44,24 @@ impl Provider for AgyProvider {
     }
 }
 
-/// Runs `agy usage --json`. Returns its stdout, or a short reason when agy cannot be asked.
+/// Runs `agy usage --json` on a hidden desktop, in a fresh empty folder (agy loads the
+/// workspace it starts in). Returns its stdout, or a short reason when agy cannot be asked.
 fn run_usage() -> Result<String, String> {
-    let mut command = Command::new("agy");
-    command
-        .args(["usage", "--json"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    let mut child = command.spawn().map_err(|_| UNAVAILABLE.to_string())?;
-    let Some(mut stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        return Err(UNAVAILABLE.into());
-    };
-    // Read on another thread so a full pipe cannot block the wait below.
-    let reader = thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stdout.read_to_string(&mut text);
-        text
+    let dir = std::env::temp_dir().join(format!("usage-meter-agy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|_| UNAVAILABLE.to_string())?;
+    let result = super::hidden::run(&super::hidden::HiddenCommand {
+        command_line: "agy usage --json",
+        env: AGY_ENV,
+        current_dir: &dir,
+        timeout: TIMEOUT,
     });
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("agy 응답 시간 초과".into());
-            }
-            Err(_) => return Err(UNAVAILABLE.into()),
-        }
+    let _ = std::fs::remove_dir_all(&dir);
+    match result {
+        // The exit code is not checked: a failed run prints no usage JSON, which fails to parse.
+        Ok(output) => Ok(output.stdout),
+        Err(super::hidden::RunError::TimedOut) => Err("agy 응답 시간 초과".into()),
+        Err(super::hidden::RunError::NotStarted) => Err(UNAVAILABLE.into()),
     }
-    // The exit code is not checked: a failed run prints no usage JSON, which fails to parse.
-    reader.join().map_err(|_| UNAVAILABLE.to_string())
 }
 
 /// Turns agy's output into a snapshot, falling back to the cache when it is unusable.

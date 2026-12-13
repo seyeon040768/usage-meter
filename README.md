@@ -103,7 +103,7 @@ Open it from the tray (**설정…**) or the Start menu (**Usage Meter Settings*
 <img src="docs/images/settings.png" alt="Usage Meter settings app" width="562">
 
 > [!NOTE]
-> agy's quota comes from `agy usage --json`, which takes about 5–6 seconds per call. Usage Meter runs it on every refresh.
+> agy's quota comes from `agy usage --json`, which takes about 5 seconds per call. Usage Meter runs it on every agy refresh (default every 3 minutes) on a hidden desktop, so no window appears.
 
 #### Usage analysis tab
 
@@ -145,12 +145,19 @@ Location: `%APPDATA%\usage-meter\config.toml`. On first run a default file is cr
 
 | Key | Default | Description |
 |---|---|---|
-| `refresh_secs` | `60` | Fetch interval in seconds. Minimum `30`. |
 | `warn_threshold` | `10.0` | Remaining percentage below which the warning color is used. `0`–`100`. |
 | `services` | `["claude", "codex", "agy"]` | Services to show, left to right. Leave one out to hide it. Duplicates are ignored. |
 | `autostart` | `false` | Start with Windows. Same setting as the tray item. |
 
-Changing `refresh_secs`, `services` or `[agy]` triggers an immediate refresh.
+Changing `[refresh]`, `services` or `[agy]` triggers an immediate refresh.
+
+#### `[refresh]`
+
+| Key | Default | Description |
+|---|---|---|
+| `claude` | `180` | Seconds between Claude fetches. Minimum `30`. Polling every minute gets rate-limited (429). |
+| `codex` | `180` | Seconds between Codex fetches. Minimum `30`. |
+| `agy` | `180` | Seconds between agy fetches. Minimum `30`. Each one runs `agy usage` (about 5 s). |
 
 #### `[appearance]`
 
