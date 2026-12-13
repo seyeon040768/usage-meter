@@ -34,7 +34,9 @@ const THEMES: [(ThemeMode, &str); 3] = [
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NumberField {
-    Refresh,
+    RefreshClaude,
+    RefreshCodex,
+    RefreshAgy,
     Warn,
     Scale,
     Offset,
@@ -42,11 +44,20 @@ enum NumberField {
 
 impl NumberField {
     /// In declaration order, so `field as usize` indexes the controls.
-    const ALL: [Self; 4] = [Self::Refresh, Self::Warn, Self::Scale, Self::Offset];
+    const ALL: [Self; 6] = [
+        Self::RefreshClaude,
+        Self::RefreshCodex,
+        Self::RefreshAgy,
+        Self::Warn,
+        Self::Scale,
+        Self::Offset,
+    ];
 
     fn text(self, config: &Config) -> String {
         match self {
-            Self::Refresh => config.refresh_secs.to_string(),
+            Self::RefreshClaude => config.refresh.claude.to_string(),
+            Self::RefreshCodex => config.refresh.codex.to_string(),
+            Self::RefreshAgy => config.refresh.agy.to_string(),
             Self::Warn => format_number(config.warn_threshold),
             Self::Scale => format_number(config.appearance.scale),
             Self::Offset => config.placement.offset_x.to_string(),
@@ -57,7 +68,9 @@ impl NumberField {
     fn apply(self, text: &str, config: &mut Config) -> bool {
         let text = text.trim();
         match self {
-            Self::Refresh => text.parse().map(|v| config.refresh_secs = v).is_ok(),
+            Self::RefreshClaude => text.parse().map(|v| config.refresh.claude = v).is_ok(),
+            Self::RefreshCodex => text.parse().map(|v| config.refresh.codex = v).is_ok(),
+            Self::RefreshAgy => text.parse().map(|v| config.refresh.agy = v).is_ok(),
             Self::Offset => text.parse().map(|v| config.placement.offset_x = v).is_ok(),
             Self::Warn | Self::Scale => match text.parse::<f32>() {
                 Ok(value) if value.is_finite() => {
@@ -78,7 +91,7 @@ impl NumberField {
     fn state(self, window: &mut Window, cx: &mut Context<InputState>) -> InputState {
         let state = InputState::new(window, cx).validate(move |text, _| {
             let extra = match self {
-                Self::Refresh => "",
+                Self::RefreshClaude | Self::RefreshCodex | Self::RefreshAgy => "",
                 Self::Warn | Self::Scale => ".",
                 Self::Offset => "-",
             };
@@ -86,7 +99,9 @@ impl NumberField {
                 .all(|c| c.is_ascii_digit() || extra.contains(c))
         });
         match self {
-            Self::Refresh => state.min(30.).step(10.),
+            Self::RefreshClaude | Self::RefreshCodex | Self::RefreshAgy => {
+                state.min(30.).step(10.)
+            }
             Self::Warn => state.min(0.).max(100.).step(1.),
             Self::Scale => state.min(0.75).max(1.5).step(0.05),
             Self::Offset => state.step(1.),
@@ -501,11 +516,29 @@ impl SettingsView {
     fn general_section(&self, cx: &mut Context<Self>) -> Div {
         section("일반")
             .child(
-                row("사용량 갱신 간격", cx)
+                row("Claude 갱신 간격", cx)
                     .hint("30초 이상")
-                    .error(self.number_error(NumberField::Refresh))
+                    .error(self.number_error(NumberField::RefreshClaude))
                     .control(
-                        self.number_input(NumberField::Refresh, "사용량 갱신 간격(초)")
+                        self.number_input(NumberField::RefreshClaude, "Claude 갱신 간격(초)")
+                            .suffix(unit("초", cx)),
+                    ),
+            )
+            .child(
+                row("Codex 갱신 간격", cx)
+                    .hint("30초 이상")
+                    .error(self.number_error(NumberField::RefreshCodex))
+                    .control(
+                        self.number_input(NumberField::RefreshCodex, "Codex 갱신 간격(초)")
+                            .suffix(unit("초", cx)),
+                    ),
+            )
+            .child(
+                row("agy 갱신 간격", cx)
+                    .hint("agy는 값을 얻는 데 약 5초 걸림")
+                    .error(self.number_error(NumberField::RefreshAgy))
+                    .control(
+                        self.number_input(NumberField::RefreshAgy, "agy 갱신 간격(초)")
                             .suffix(unit("초", cx)),
                     ),
             )
