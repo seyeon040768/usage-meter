@@ -92,7 +92,9 @@ fn daily(view: &AnalyticsView, cx: &App) -> Div {
         div().h(px(180.)).child(
             BarChart::new(rows.to_vec())
                 .band(|row: &DayRow| short_day(&row.day))
-                .value(|row: &DayRow| row.counts.total() as f64),
+                .value(|row: &DayRow| row.counts.total() as f64)
+                .value_axis(true)
+                .value_tick_format(|tick: f64| format_tokens(tick.max(0.0) as u64)),
         )
     };
     section("일별 토큰", body, cx)
@@ -147,7 +149,9 @@ fn bucket_chart(title: &'static str, buckets: Vec<Bucket>, cx: &App) -> Div {
         div().h(px(140.)).child(
             BarChart::new(buckets)
                 .band(|bucket: &Bucket| bucket.label.clone())
-                .value(|bucket: &Bucket| bucket.tokens),
+                .value(|bucket: &Bucket| bucket.tokens)
+                .value_axis(true)
+                .value_tick_format(|tick: f64| format_tokens(tick.max(0.0) as u64)),
         )
     };
     section(title, body, cx)
