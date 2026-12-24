@@ -14,8 +14,9 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const NO_USAGE: &str = "사용량 정보 없음";
 const UNAVAILABLE: &str = "agy 실행 필요";
 const LOGIN_REQUIRED: &str = "agy 로그인 필요";
-/// agy keeps its sign-in here. Without it, agy is not run: it could open a browser to sign in.
-const CREDENTIAL_TARGET: &str = "gemini:antigravity";
+/// agy keeps its sign-in in one of these; newer versions use the "unified" name. Without
+/// either, agy is not run: it could open a browser to sign in.
+const CREDENTIAL_TARGETS: [&str; 2] = ["gemini:antigravity-unified", "gemini:antigravity"];
 /// agy checks for updates now and then during a run; the updater flashed a window.
 const AGY_ENV: &[(&str, &str)] = &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")];
 
@@ -32,7 +33,7 @@ impl Provider for AgyProvider {
     }
 
     fn fetch(&self, config: &Config) -> UsageSnapshot {
-        if super::credman::read_generic(CREDENTIAL_TARGET).is_none() {
+        if !CREDENTIAL_TARGETS.iter().any(|t| super::credman::read_generic(t).is_some()) {
             return UsageSnapshot::error(self.id(), LOGIN_REQUIRED);
         }
         let cache = cache_path();

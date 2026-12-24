@@ -38,7 +38,8 @@ Redacted sample responses: `tests/fixtures/`.
     (with only `CREATE_NO_WINDOW`, a window flashed now and then; agy starts an updater and MCP servers);
   - inside a kill-on-close job object, so nothing it started outlives the run;
   - with `AGY_CLI_DISABLE_AUTO_UPDATE=true` (also used by token-monitor) and a fresh empty temp folder as cwd;
-  - only if Credential Manager holds `gemini:antigravity`; otherwise "agy 로그인 필요", so a signed-out agy
+  - only if Credential Manager holds `gemini:antigravity-unified` (seen since 2026-12-25) or the older
+    `gemini:antigravity`; otherwise "agy 로그인 필요", so a signed-out agy
     never opens a browser to sign in.
 - The widget shows the group chosen by `[agy] group` (default `gemini`; `claude-gpt` is the Claude and GPT group agy also offers): 5h bar = group's `5h`, 1w bar = its `weekly`.
 - Failure (agy missing, timeout, unparsable output): last good values from `%APPDATA%\usage-meter\agy-cache.json`,
