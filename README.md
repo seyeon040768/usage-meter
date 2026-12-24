@@ -43,7 +43,7 @@ threshold (10% by default). No CLI to open, no dashboard to visit: the numbers a
 - Installs per user into `%LOCALAPPDATA%\Programs\Usage Meter`. **No administrator rights needed.**
 - Adds Start menu shortcuts for `Usage Meter` (the widget) and `Usage Meter Settings` (the settings app).
 - Running instances are closed automatically before an install or upgrade. To update, run a newer installer over the old one.
-- Unattended install: `usage-meter-setup-0.1.0.exe /VERYSILENT /TASKS=autostart`
+- Unattended install: `usage-meter-setup-0.1.1.exe /VERYSILENT /TASKS=autostart`
 - The installer is available in English and Korean.
 
 > [!TIP]

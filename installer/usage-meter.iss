@@ -1,10 +1,10 @@
 ﻿; Inno Setup 6 script for usage-meter.
 ; Build with scripts\build-installer.ps1, which compiles the release binaries and passes
 ; AppVersion and BinDir. Direct use:
-;   ISCC.exe /DAppVersion=0.1.0 /DBinDir=..\target\release installer\usage-meter.iss
+;   ISCC.exe /DAppVersion=0.1.1 /DBinDir=..\target\release installer\usage-meter.iss
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.1.1"
 #endif
 #ifndef BinDir
   #define BinDir "..\target\release"

@@ -1,6 +1,6 @@
 [package]
 name = "usage-meter-analytics"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Local token-usage analysis of Claude Code and Codex session logs"
 

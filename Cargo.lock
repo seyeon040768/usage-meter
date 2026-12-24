@@ -7834,7 +7834,7 @@ dependencies = [
 
 [[package]]
 name = "usage-meter"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
@@ -7856,7 +7856,7 @@ dependencies = [
 
 [[package]]
 name = "usage-meter-analytics"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
@@ -7868,7 +7868,7 @@ dependencies = [
 
 [[package]]
 name = "usage-meter-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
@@ -7881,7 +7881,7 @@ dependencies = [
 
 [[package]]
 name = "usage-meter-settings"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
